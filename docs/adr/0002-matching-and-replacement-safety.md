@@ -6,8 +6,8 @@ Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
 docs/adr/0003-architecture-and-contract.md; subshim
 docs/adr/0036-provider-identifiers-in-search3.md; subshim
-docs/adr/0038-library-quality-upgrade.md; item 364 research and its live
-coverage probe.
+docs/adr/0038-library-quality-upgrade.md; item 364 research; item 379
+live coverage probe.
 
 ## Context
 
@@ -29,21 +29,31 @@ Repository and live facts constrain what matching data exists:
   enrichment is present or the provider supplies the value (ADR-0036).
   Enrichment is optional and disabled by default; doctor must not require
   or enable it.
-- A live coverage probe of Subshim `search3` found 0 non-empty `isrc` or
-  `musicBrainzId` values in 12 x 50 results across providers; Yandex raw
-  upstream data had empty ISRC, Zvuk exposes no ISRC, and no provider maps
-  MBIDs (item 364 research; live coverage probe). The MBID leg is
-  therefore inert today. Documentation saying a provider can map ISRC
-  does not establish live coverage, and this ADR does not assume it.
+- Item 379 live coverage probed 700 unique tracks (200 Yandex, 300 Zvuk,
+  200 KION; 10/8/10 queries; per-query yields 20 for Yandex/KION, 50 for
+  Zvuk): 0 non-empty ISRC and 0 MBID values. Yandex raw `/search` and
+  `/tracks` responses had no `isrc` key at all (absent, not empty); Zvuk
+  exposes no ISRC, and no provider maps MBIDs. Documentation saying a
+  provider can map ISRC does not establish live coverage; this ADR does
+  not assume it. Decided v1 position (pending owner acceptance): accept
+  fail-closed zero-match behavior and per-provider coverage reporting;
+  provider ISRC mapping and enrichment are separate owner scope, not a
+  doctor v1 requirement or dependency.
 - Subshim's `musicBrainzId` comes from `Track.musicbrainz_trackid`
   (ADR-0036 calls this the recording ID). Navidrome's tag mapping notes
   that `musicbrainz_trackid` is also associated with release-track
   metadata, while its `MbzRecordingID` comes from the recording-ID tag.
-  Doctor compares the two exposed fields under recording-MBID semantics;
-  the semantic mismatch is an open question and must be resolved before
-  the MBID leg can produce real matches.
+  Decided v1 position (pending owner acceptance): MBID matching is exact
+  normalized string equality only, with no synthesis or fuzzy matching;
+  the MBID leg stays inert/deferred in v1 until owner and Subshim
+  reconcile Navidrome `MbzRecordingID` with Subshim's release-track
+  `musicbrainz_trackid` semantics. MBID is not a v1 acceptance
+  requirement.
 
 ## Decision
+
+The v1 positions below are proposed decisions pending owner acceptance,
+including the reviewer-recommended resolutions recorded in this ADR set.
 
 ### 1. Identifier normalization and absence rules
 
@@ -70,27 +80,35 @@ Normalization is exact and total:
 
 ### 2. Match order and conflict veto
 
-Matching is two-phase and strict:
+Matching order is strict ISRC then MBID:
 
 1. **ISRC phase.** Search Subshim candidates and evaluate every returned
    candidate for exact normalized ISRC membership. If at least one
    candidate matches, choose among those ISRC matches only (section 3).
    Never fall through to MBID for that track, even if an MBID match has
    better claimed quality. If no candidate has an exact ISRC match, the
-   ISRC phase yields no match and the MBID phase may run.
-2. **MBID phase.** Only if the ISRC phase yielded no match, compare
-   non-empty normalized MBIDs for exact equality. Absence never matches.
+   ISRC phase yields no match; in v1 the MBID phase is deferred/inert as
+   described next.
+2. **MBID phase (inert/deferred in v1).** If the ISRC phase yields no
+   match, v1 does not accept a replacement through MBID. When activated
+   after owner and Subshim reconcile the recording vs release-track
+   semantics, this phase compares only non-empty normalized MBID strings
+   for exact equality (no synthesis or fuzzy fallback); absence never
+   matches. MBID is not a v1 acceptance requirement.
 
 A **conflicting ISRC veto** applies in both phases: when the local
 track has a non-empty ISRC set, a candidate with a non-empty normalized
 ISRC outside that set is rejected, even if its MBID equals the local
 MBID. A candidate with no ISRC is not a conflict. If the local file has
-no ISRC, a candidate ISRC cannot match and is not a conflict, so the MBID
-phase may still match it.
+no ISRC, a candidate ISRC cannot match and is not a conflict, so an
+enabled MBID phase may still match it.
 
 If the local track has neither a non-empty ISRC nor a non-empty MBID,
 no Subshim query is made at all: the track is skipped and counted with
 `no identifier (isrc)` and/or `no identifier (mbid)` as applicable.
+If a track has an MBID but no ISRC match in v1, report the MBID leg as
+deferred (`mbid deferred`, plus `no identifier (mbid)` when the local
+MBID is absent) rather than accepting via MBID.
 
 Subshim `search3` text query is only candidate discovery (derived from
 local artist/title metadata for the search request); it is never an
@@ -98,26 +116,85 @@ acceptance rule. Only the exact identifier comparison above accepts a
 candidate. There is no fuzzy, title/artist/duration, ranking-by-name, or
 "best effort" fallback.
 
-### 3. Candidate selection and the quality threshold
+### 3. Candidate selection, reported hints, and quality threshold
 
-Among accepted exact matches, candidates are ranked by reported quality
-(from `search3`, which is a hint only), then by the order returned by
-Subshim (deterministic participant interleave). The single best reported
-candidate that reports a container compatible with the destination
-extension is recorded as `best_candidate` and verified in apply mode.
-Apply attempts only that single candidate in v1; no automatic cascade to
-another candidate on verification failure. The old file stays untouched
-and the failure is reported.
+Search3 quality fields are **hints**, never verified facts. Subshim's
+`search3` sets both `suffix` and `contentType` from `Track.codec` (not a
+MIME type or container guarantee), and sets `bitRate` from
+`Track.bitrate` in **bps**. Navidrome `getSong` reports `bitRate` in
+**kbps**. Doctor converts explicitly with 1 kbps = 1000 bps and never
+mixes units: Subshim hint bps -> kbps (`/1000`), Navidrome kbps used
+directly, actual audio-probe bitrate bps -> kbps (`/1000`). State and
+reports store `bitrate_kbps`.
+
+Reported-hint availability:
+
+- Zvuk tracks have no codec, bitrate, or file size, so Zvuk candidates
+  generally lack `suffix`, `contentType`, and `bitRate`; those hints are
+  unknown.
+- `samplingRate` and `bitDepth` come only from local/cached hires probes
+  in Subshim, so remote candidates generally lack them; they are unknown
+  unless present.
+- Missing, `null`, empty, zero, or unrecognized quality hints are
+  **unknown**. Unknown hints do not disqualify an exact-match candidate
+  from selection and apply probing; ranking below known-class candidates
+  still applies, and the actual-byte gate below decides acceptance. They
+  are reported explicitly as unknown/unverified in dry run.
+
+Destination suffix/container mapping (pre-selection hint filter and
+actual-byte gate). Reported `Track.codec` hints are normalized lowercase
+labels; they never justify renaming:
+
+| Destination suffix | Allowed actual container/codec | Compatible reported `Track.codec` hints | Notes |
+|---|---|---|---|
+| `.flac` | native FLAC (`fLaC`, `audio/flac`) | `flac`, `audio/flac` | FLAC-in-MP4 is `audio/mp4`/MP4, **not** `.flac`; actual probe rejects it for `.flac`. |
+| `.mp3` | MPEG audio (MP3, `audio/mpeg`) | `mp3`, `mpeg`, `audio/mpeg` | |
+| `.m4a`, `.mp4` | MP4 audio container (`audio/mp4`; AAC, ALAC, or FLAC-in-MP4) | `aac`, `alac`, `m4a`, `mp4`, `audio/mp4`, `flac` | FLAC-in-MP4 belongs only here; probe confirms actual MP4/FLAC bytes. |
+| `.ogg`, `.oga` | Ogg container (`audio/ogg`; Vorbis, Opus, or FLAC-in-Ogg) | `ogg`, `oga`, `vorbis`, `opus`, `audio/ogg` | |
+| `.opus` | Ogg Opus (`audio/ogg` or `audio/opus`) | `opus`, `audio/opus`, `ogg`, `audio/ogg` | |
+| `.wav` | WAV/PCM (`audio/wav`, `audio/x-wav`) | `wav`, `pcm`, `audio/wav`, `audio/x-wav` | |
+| `.aif`, `.aiff` | AIFF/PCM (`audio/aiff`, `audio/x-aiff`) | `aiff`, `aif`, `pcm`, `audio/aiff`, `audio/x-aiff` | |
+| `.wma` | ASF/WMA (`audio/x-ms-wma`) | `wma`, `audio/x-ms-wma` | |
+| any other suffix | no automatic hint compatibility | none | fail closed and report unsupported container. |
+
+Candidate selection among accepted exact matches is deterministic:
+
+1. Filter out candidates whose reported codec hint is **known
+   incompatible** with the destination suffix per the table; report them
+   as `container mismatch (reported hint)` without downloading. A missing
+   or unrecognized hint is unknown, not incompatible.
+2. Rank remaining candidates:
+   - **Known-class candidates first.** A candidate is known-class when
+     its reported codec hint maps to a known codec class and, for lossy,
+     a positive `bitrate_kbps` hint is present. Lossless hint > lossy
+     hint. Within lossless, higher known `sample_rate_hz` and
+     `bit_depth` rank higher (unknown as 0, so known values rank above
+     unknown); within lossy, higher `bitrate_kbps` ranks higher
+     (missing/zero bitrate is not known-class).
+   - **Unknown/incomplete-hint candidates after all known-class
+     candidates** (including Zvuk candidates lacking codec/bitrate, and
+     lossy candidates with no bitrate). They remain eligible for apply
+     probing, tie-broken by original Subshim `search3` result order.
+   - Ties in either group break by original Subshim `search3` result
+     order (deterministic participant interleave).
+3. Select only the single highest-ranked candidate as
+   `best_candidate`. Apply probes that one candidate; no automatic
+   cascade to another candidate on verification failure. Unknown hints do
+   not make a candidate ineligible for probing; the actual bytes decide
+   acceptance. If every exact candidate was filtered as known
+   container-incompatible, report container mismatch and fetch nothing.
 
 The upgrade decision uses actual bytes, never only reported metadata:
 
 - Probe the current local file and the downloaded candidate temp file to
   determine container, codec, bit depth, sample rate, and actual bitrate
   (lossy files), plus byte size. Search3 `suffix`, `contentType`,
-  `bitRate`, `samplingRate`, and `bitDepth` are hints.
+  `bitRate`, `samplingRate`, and `bitDepth` are hints only; actual
+  bitrate is normalized to `bitrate_kbps` for comparison.
 - Classify codecs as lossless (FLAC, ALAC, PCM/WAV, AIFF) or lossy
-  (MP3, AAC/M4A, Vorbis, Opus, WMA). Unknown or unparseable quality on
-  either side is not eligible.
+  (MP3, AAC/M4A, Vorbis, Opus, WMA). Unknown or unparseable actual
+  quality on either side is not eligible. (Missing search3 hints are not
+  actual-quality failures.)
 - A candidate must be **strictly better** and never a downgrade:
   - lossless replaces lossy (lossless > lossy);
   - lossy never replaces lossless;
@@ -129,7 +206,9 @@ The upgrade decision uses actual bytes, never only reported metadata:
   - equal quality is not an upgrade.
 - Dry run cannot download or probe candidate bytes, so it reports exact
   candidates and planned actions as **unverified** using reported hints;
-  only apply can declare a verified replacement.
+  it marks missing/unknown hints explicitly as unknown and still reports
+  such an exact candidate as eligible for apply probing. Only apply can
+  declare a verified replacement; hints never prove an upgrade.
 
 ### 4. In-place replacement rules
 
@@ -139,46 +218,79 @@ The upgrade decision uses actual bytes, never only reported metadata:
   disagree, or the path is not inside the configured root, fail closed
   (ADR-0003).
 - **Extension/container match.** The destination filename suffix
-  (lowercase, without dot) must match the candidate's actual container;
-  bytes are probed, not trusted from `Content-Type` alone. For example,
-  Zvuk lossless is FLAC-in-MP4 (`audio/mp4`), which cannot replace a
+  (lowercase, without dot) must match the candidate's actual container
+  per the mapping table in section 3; bytes are probed, not trusted from
+  `Content-Type` or search3 hints alone. For example, Zvuk lossless is
+  FLAC-in-MP4 (`audio/mp4`), which can only target `.mp4`/`.m4a`, not a
   `.flac` path because that would require renaming; such a candidate is
-  skipped and reported with a container-mismatch reason. A generic
-  `application/octet-stream` or mismatched content type is rejected.
-  Existing suffix/container mismatch on the local file is also a
-  fail-closed skip.
+  skipped for `.flac` and reported with a container-mismatch reason. A
+  generic `application/octet-stream` or mismatched content type is
+  rejected. Existing suffix/container mismatch on the local file is also
+  a fail-closed skip.
 - **Fetch and verify before touching the old file.** Apply fetches the
   candidate through Subshim `/rest/stream` with the provider-prefixed
-  candidate ID and a `bitRate=1411` lossless hint (ADR-0003), writing to a
-  sibling temp file in the destination directory (same filesystem,
-  hidden name, restricted permissions). While/after writing: enforce
-  non-empty size, match `Content-Length` when present, compute SHA-256,
-  probe actual container/codec/bitrate/sample rate/bit depth, verify
-  extension/container match and the strict quality threshold above. Use
-  bounded reads/timeouts; never write directly to the destination.
-- **Trash move.** Only after verification succeeds, move the old file to
-  `<library.root>/.trash/<relative path>` (same relative subdirectories),
-  using a non-clobbering name `<stem>-copy<N><suffix>` when needed (e.g.
-  `01 Track-copy1.flac`). Reject any relative path that is absolute or
-  contains `..` components. Stamp the trash file's mtime to the
-  replacement time so retention is measured from replacement. Default
-  retention is 30 days (`trash.retention_days` in ADR-0001). Apply runs
-  purge only doctor-recorded trash paths that still resolve under
-  `.trash` and are strictly older than retention; unrecorded files and
-  library files are never deleted. Dry run never moves or purges.
+  candidate ID and a `bitRate=1411` lossless hint (decided v1 fetch,
+  ADR-0003), writing to a sibling temp file in the destination directory
+  (same filesystem, hidden name, restricted permissions). While/after
+  writing: enforce non-empty size, match `Content-Length` when present,
+  compute SHA-256, probe actual container/codec/bitrate/sample rate/bit
+  depth, verify extension/container match and the strict quality
+  threshold above. Use bounded reads/timeouts; never write directly to
+  the destination.
+- **Durable intent and trash move.** After the temp file passes
+  verification, select the non-clobbering trash path under
+  `<library.root>/.trash/<relative path>` (same relative subdirectories,
+  `<stem>-copy<N><suffix>` when needed, reject absolute or `..` paths),
+  then atomically persist the attempt intent in state before moving the
+  old file: `apply.status="publishing"`, old/new hashes/sizes/mtimes,
+  `temp_path`, and exact `trash_path`; the top-level snapshot remains the
+  pre-replacement facts and `verification` is null (ADR-0001). Only after
+  that write succeeds may the old file move to `.trash`. If a collision
+  appears before the move, atomically update the intent with the new
+  non-clobbering path before retrying. If the move fails, clean temp,
+  leave the old file intact, and record `apply.status="failed"` with
+  reason. Stamp the trash file's mtime to the replacement time so
+  retention is measured from replacement. Default retention is 30 days
+  (`trash.retention_days` in ADR-0001). Apply runs purge only recorded
+  trash paths for entries with `apply.status="applied"` and
+  `verification.status` not `failed` that still resolve under `.trash`
+  and are strictly older than retention; unresolved intent, `failed`,
+  and `rolled_back` paths are never purged, and unrecorded files/library
+  files are never deleted. Dry run never moves or purges.
 - **Publish atomically.** Set the verified temp file's mtime forward
   before publication: `max(now_utc, old_mtime + 1s)`, so Navidrome's
   quick scan sees a newer file. Atomically rename the temp file over the
   original path (same directory/filesystem). The library path is never
-  occupied by a partial file.
-- **Rollback.** If any step after the trash move (for example the final
-  atomic rename) fails, attempt to move the old file back from `.trash`
-  to the original path and record `rolled_back`. If restoring the old
-  file also fails (double fault), do not claim success: record `failed`
-  with the exact trash path and original path, leave the temp cleaned,
-  and surface the condition in the report. Write/update state with the
-  outcome; a state-write failure after a successful publish does not
-  undo a valid library file but is reported and repaired on re-check.
+  occupied by a partial file. After a successful rename, atomically write
+  the outcome: update the top-level snapshot to the post-replacement
+  facts, clear `temp_path`, set `apply.status="applied"`, and set
+  `verification.status` to `verified` or `pending_rescan` from the
+  immediate Navidrome check. A state-write failure after rename does not
+  undo a valid library file; the persisted `publishing` intent remains
+  and the next apply run's recovery finalizes state.
+- **Rollback and crash recovery.** If any step after the trash move but
+  before publish fails, restore the old file from the recorded trash path
+  to the original path, clean temp, and record
+  `apply.status="rolled_back"` with `rollback.performed=true` and
+  `rollback.restored=true`. If restoring the old file also fails (double
+  fault), do not claim success: record `apply.status="failed"` with exact
+  `trash_path` and destination path, `rollback.restored=false`, keep the
+  recorded trash file (never purge it), and surface manual recovery.
+  At the start of every apply run, under the run lock before new provider
+  work, reconcile every persisted `apply.status="publishing"` intent
+  using recorded hashes/sizes/paths: (a) destination matches
+  `new.sha256` and trash holds `old.sha256` -> finalize `applied`
+  (`verified`/`pending_rescan` from `getSong`) and clean temp; (b)
+  destination missing, trash holds `old.sha256`, temp matches
+  `new.sha256` -> restore old to destination, clean temp, record
+  `rolled_back`; (c) destination matches `old.sha256` and trash path is
+  absent -> clean temp, record `failed` with old intact; (d) any
+  mismatch/missing/unverifiable expected file -> change nothing,
+  preserve all recorded paths, report manual recovery, and block further
+  apply file operations until resolved. Dry run reports unresolved
+  intents read-only and never repairs them. Because the exact trash path
+  is persisted before the move, every old file that reaches `.trash` has
+  a recorded path; unresolved intent/recovery paths are never purged.
 - **Sidecars preserved.** Per-track sidecars such as `.lrc` or cover files
   beside the audio file are left in place untouched; only the audio file
   is moved. No cover work and no sidecar rewriting in v1.
@@ -187,7 +299,11 @@ The upgrade decision uses actual bytes, never only reported metadata:
 
 Navidrome (operator or its watcher) owns scanning. Doctor v1 never calls
 a scan trigger and never starts/resumes jobs in Navidrome. The operator
-is told that a rescan is required after a replacement:
+is told that a rescan is required after a replacement. Decided v1
+position (pending owner acceptance): pending rescan without a scan
+trigger is accepted for v1; doctor records `apply.status="applied"` with
+`verification.status="pending_rescan"`, instructs the operator to rescan,
+and re-verifies via the stored song `Id` on later runs.
 
 - Navidrome quick scan re-imports a file only when it is missing from the
   DB, a full scan is in progress, or the file's mtime is newer than the
@@ -200,17 +316,24 @@ is told that a rescan is required after a replacement:
   song `Id` (`getSong`, and `search3` only as a lookup fallback per
   ADR-0003). It compares returned `path`, `size`, `suffix`,
   `contentType`/codec, `bitRate`, `samplingRate`, and `bitDepth` with the
-  new file facts and the old snapshot. Verification never derives a path
-  from the `Id` or expects the `Id` to have a particular format.
+  new file facts and the old snapshot. Navidrome `bitRate` (kbps) is
+  normalized to `bitrate_kbps` and compared with the new actual probe
+  bitrate normalized to kbps; it is never compared directly to Subshim
+  hint bps. Verification never derives a path from the `Id` or expects
+  the `Id` to have a particular format.
 - If Navidrome already reports the new facts (and they differ from the
-  old snapshot), record `verified`. If it still reports the old facts or
-  the replacement is not yet visible, record `pending_rescan`, instruct
-  the operator to run a Navidrome rescan (watcher may not fire), and
-  leave the replaced file and trash in place. A later doctor run
-  re-verifies `pending_rescan` entries via `getSong` before doing new
-  provider work, even while their TTL is fresh; it updates to `verified`
-  when observed facts match the new file, or `failed` if a completed
-  rescan reports neither old nor new expected facts.
+  old snapshot), record `verification.status="verified"` while
+  `apply.status` remains `applied`; this is the successful final state.
+  If it still reports the old facts or the replacement is not yet
+  visible, record `verification.status="pending_rescan"`, instruct the
+  operator to run a Navidrome rescan (watcher may not fire), and leave
+  the replaced file and trash in place. A later doctor run re-verifies
+  `pending_rescan` entries via the stored song `Id` and `getSong` before
+  doing new provider work, even while their TTL is fresh; it updates
+  `verification.status` to `verified` when observed facts match the new
+  file, or to `failed` if a completed rescan reports neither old nor new
+  expected facts. `verification.status="failed"` does not undo
+  `apply.status="applied"`; it flags the discrepancy for the operator.
 - A full rescan or manual metadata edit that recreates the row under a
   different song `Id` is not auto-migrated in v1; doctor refuses to infer
   identity from path alone and reports the discrepancy.
@@ -218,36 +341,51 @@ is told that a rescan is required after a replacement:
 ### 6. Reporting and no-write guarantees
 
 Dry run reports per-track outcomes, exact candidate matches (by phase),
-quality facts as reported/unverified, planned or skipped reasons, and
-per-provider identifier coverage: for each provider prefix, candidate
-counts with non-empty normalized ISRC/MBID versus total candidates (plus
-local track coverage). Match and skip counters include
+quality facts as reported/unverified (with missing/unknown search3 hints
+marked unknown and exact candidates with unknown hints reported as
+eligible for apply probing), planned or skipped reasons, and per-provider
+identifier coverage: for each provider prefix, candidate counts with
+non-empty normalized ISRC/MBID versus total candidates (plus local track
+coverage). Match and skip counters include
 `no identifier (isrc)`, `no identifier (mbid)`, `conflicting ISRC`,
-`container mismatch`, `quality not better`, `unknown quality`,
-`verified`, `pending_rescan`, and failure categories, so a zero-match run
-self-explains (for example, zero provider identifier coverage). Reports
-are placed in logs/stdout and never contain credentials or auth
-parameters.
+`mbid deferred`, `container mismatch`,
+`container mismatch (reported hint)`, `candidate hints unknown/unverified`,
+`quality not better`, `unknown quality`, `verified`, `pending_rescan`,
+`failed`, and failure categories, so a zero-match run self-explains (for
+example, zero provider identifier coverage). Reports are placed in
+logs/stdout and never contain credentials or auth parameters.
 
-Dry run writes nothing (no state, lock, temp, trash, or library change).
-Apply writes state only, never provider search caches it owns, and never
-modifies Navidrome/Subshim internals.
+Decided v1 position (pending owner acceptance): dry run never writes
+state (no state, lock, temp, trash, or library writes). It may read fresh
+existing state and reports planned actions unverified; repeated dry runs
+with an empty state re-query providers. Apply writes state only, never
+provider search caches it owns, and never modifies Navidrome/Subshim
+internals. Dry run reports entries with unresolved
+`apply.status="publishing"` intents as recovery-required and excludes
+them from normal provider work; it never repairs them.
 
 ## Consequences
 
 - With current live coverage, most or all tracks will be skipped with
-  `no identifier (isrc)` / `no identifier (mbid)`; this is correct
-  fail-closed behavior, not a crash. Enabling provider identifier mapping
-  or enrichment is outside doctor and requires its own owner decision.
+  `no identifier (isrc)` / `no identifier (mbid)` / `mbid deferred`;
+  this is correct fail-closed behavior, not a crash. Per-provider
+  coverage reporting and fail-closed zero-match behavior are accepted v1
+  positions; provider ISRC mapping and enrichment are separate owner
+  scope, not a doctor v1 requirement or dependency.
 - Exact-only matching cannot recover from missing or wrong tags; the
   report makes that visible per provider instead of silently falling
   back to text matching.
-- Two-step trash-then-rename has a small crash window between moves; the
-  old file is always in recorded `.trash`, and rollback covers ordinary
-  failures. No library path is ever left containing unverified bytes.
+- Two-step trash-then-rename has a small crash window between moves; a
+  pre-move durable intent records temp and exact trash paths, and the
+  next apply run reconciles it automatically or fails closed for manual
+  recovery. Every old file moved to `.trash` has a recorded path, and
+  unresolved paths are never purged. No library path is ever left
+  containing unverified bytes.
 - Pending rescan means a replacement can be on disk before Navidrome's
-  metadata reflects it; doctor explicitly records and later verifies
-  this state rather than claiming immediate success.
+  metadata reflects it; doctor explicitly records
+  `verification.status="pending_rescan"` (with `apply.status="applied"`)
+  and later verifies via the stored song `Id` rather than claiming
+  immediate success.
 
 ## Alternatives considered
 
@@ -257,6 +395,15 @@ modifies Navidrome/Subshim internals.
   unrelated tracks lacking tags.
 - **Accept equal quality or trust search3 quality**: rejected; actual
   bytes must prove a strict improvement.
+- **Skip candidates with missing search3 hints**: rejected; Zvuk
+  candidates lack codec/bitrate hints and actual-byte verification is
+  the gate. Unknown hints rank after known-class hints, remain eligible
+  for apply probing, and are reported unverified in dry run.
+- **Accept MBID-only matches in v1 despite the semantics mismatch**:
+  rejected; the MBID leg is deferred/inert until owner and Subshim
+  reconcile `MbzRecordingID` vs `musicbrainz_trackid`. If activated, it
+  is exact normalized string equality only, with no synthesis/fuzzy
+  matching.
 - **Rename `.flac` to `.m4a`/`.mp4` for Zvuk lossless**: rejected by the
   in-place/no-rename owner decision; skip and report instead.
 - **Move sidecars to trash with the old audio**: rejected; path is

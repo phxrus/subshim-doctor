@@ -24,6 +24,9 @@ never expose secrets, and survive an interrupted write.
 
 ## Decision
 
+The v1 positions below are proposed decisions pending owner acceptance,
+including the reviewer-recommended resolutions recorded in this ADR set.
+
 ### 1. Configuration loading and precedence
 
 Later sources override earlier ones, field by field:
@@ -77,7 +80,10 @@ non-writable `state.path` parent fail closed before any request.
   streams candidate audio, never creates a temp file, never moves or
   replaces a library file, and never purges trash. It may honor fresh
   state entries to skip provider queries and reports planned actions as
-  unverified.
+  unverified. Because it never writes state, repeated dry runs with an
+  empty state re-query providers. An entry with an unresolved
+  `apply.status="publishing"` intent is reported as recovery-required and
+  excluded from normal provider work.
 - **Apply (`--apply`).** Requires the single-run lock, may download
   candidate bytes to a temp file for verification, writes state
   atomically, moves old files to `.trash`, and publishes verified
@@ -96,20 +102,27 @@ The top level is:
 ```json
 {
   "schema_version": 1,
-  "updated_at": "2027-01-01T12:00:00Z",
+  "updated_at": "2027-01-01T12:05:05Z",
   "tracks": {
     "<navidrome_song_id>": {
       "song_id": "<navidrome_song_id>",
       "path": "/srv/music/Artist/Album/01 Track.flac",
       "suffix": ".flac",
-      "size": 45234123,
+      "size": 123456789,
       "mtime_ns": 1790000000000000000,
-      "sha256": "<hex or null>",
+      "sha256": "<new-hex>",
+      "quality": {
+        "container": "flac",
+        "codec": "flac",
+        "bitrate_kbps": 1411,
+        "sample_rate_hz": 96000,
+        "bit_depth": 24
+      },
       "identifiers": {
         "isrc": ["USABC1200001"],
         "mbid": "00000000-0000-0000-0000-000000000000"
       },
-      "checked_at": "2027-01-01T12:00:00Z",
+      "checked_at": "2027-01-01T12:05:00Z",
       "ttl_days": 30,
       "best_candidate": {
         "match_kind": "isrc",
@@ -119,18 +132,20 @@ The top level is:
         "provider": "yandex",
         "reported": {
           "suffix": "flac",
-          "content_type": "audio/flac",
-          "bitrate": 1411,
-          "sample_rate": 96000,
+          "content_type": "flac",
+          "bitrate_kbps": 1411,
+          "sample_rate_hz": 96000,
           "bit_depth": 24,
           "size": 123456789
         }
       },
       "apply": {
-        "status": "pending_rescan",
+        "status": "applied",
+        "reason": null,
         "attempted_at": "2027-01-01T12:05:00Z",
-        "old": {"sha256": "<hex>", "size": 45234123, "mtime_ns": 1789999999000000000},
-        "new": {"sha256": "<hex>", "size": 123456789, "mtime_ns": 1790000000000000000},
+        "old": {"sha256": "<old-hex>", "size": 45234123, "mtime_ns": 1789999999000000000},
+        "new": {"sha256": "<new-hex>", "size": 123456789, "mtime_ns": 1790000000000000000},
+        "temp_path": null,
         "trash_path": "/srv/music/.trash/Artist/Album/01 Track-copy1.flac",
         "trash_purged_at": null,
         "verification": {
@@ -141,10 +156,10 @@ The top level is:
             "path": "/srv/music/Artist/Album/01 Track.flac",
             "suffix": "flac",
             "size": 45234123,
-            "bitrate": 320,
-            "codec": "mp3",
-            "sample_rate": 44100,
-            "bit_depth": null
+            "bitrate_kbps": 1411,
+            "codec": "flac",
+            "sample_rate_hz": 44100,
+            "bit_depth": 16
           }
         },
         "rollback": {"performed": false, "reason": null, "restored": false}
@@ -164,9 +179,18 @@ Rules for the schema:
 - Per-track identity stores the normalized identifiers from Navidrome
   (ISRC set as a sorted array of non-empty uppercase strings; MBID as a
   lowercase string or null), current path, suffix, size, mtime, optional
-  content hash, actual local quality facts used for comparison, and the
-  check timestamps. Empty/absent identifiers are stored as `[]`/`null`
-  and never participate in matching (ADR-0002).
+  content hash, actual local quality facts (`quality`: container, codec,
+  `bitrate_kbps`, `sample_rate_hz`, `bit_depth`) used for comparison, and
+  the check timestamps. Empty/absent identifiers are stored as
+  `[]`/`null` and never participate in matching (ADR-0002).
+- **Snapshot rule.** Before an apply publish, the top-level file snapshot
+  (`path`, `suffix`, `size`, `mtime_ns`, `sha256`, `quality`) records the
+  pre-replacement local file facts. After a successful publish, the state
+  write that settles the attempt updates the snapshot to the
+  post-replacement facts. While `apply.status` is `publishing`, the
+  top-level snapshot remains the pre-replacement facts. `identifiers` and
+  `verification.observed` record Navidrome metadata, so after publish but
+  before rescan they may still show old Navidrome values.
 - `checked_at` is UTC ISO 8601. Freshness uses the current configured
   `state.ttl_days`: an entry is fresh while
   `checked_at >= now - ttl_days`. `ttl_days` in the entry is the policy
@@ -181,11 +205,55 @@ Rules for the schema:
   reported quality as hints only; it is `null` when nothing matched.
   `match_kind` is `isrc`, `mbid`, or `null`. Actual replacement facts live
   under `apply`; `reported` is never treated as verified quality.
-- `apply` records the result: old/new size, mtime, and SHA-256; trash
-  path; verification method and observed Navidrome fields; rollback
-  outcome; and whether the entry is `applied`, `skipped`, `failed`,
-  `rolled_back`, or `pending_rescan`. Dry-run never fills `apply` or
-  `best_candidate` in the file.
+  `reported.suffix` and `reported.content_type` are both Subshim
+  `Track.codec` hints (not MIME/container guarantees), and
+  `reported.bitrate_kbps` is converted from Subshim `bitRate` in bps by
+  dividing by 1000 (1 kbps = 1000 bps); unknown/missing hints are `null`.
+  Navidrome `getSong` `bitRate` is already kbps and is stored as
+  `verification.observed.bitrate_kbps`; actual probe bitrates are also
+  normalized to `bitrate_kbps`. Units are never mixed.
+- `apply.status` is one of `publishing`, `applied`, `rolled_back`,
+  `failed`, or `skipped`: `publishing` is a durable pre-move intent;
+  `applied` means the verified new file was published (Navidrome
+  visibility is tracked separately by `verification.status`);
+  `rolled_back` means the old file was restored after a failed publish;
+  `failed` means the attempt did not settle successfully (old may be
+  intact or a double fault/manual recovery may be required, as described
+  by `rollback` and `reason`); `skipped` means apply attempted no file
+  operation. Dry-run never writes state, `apply`, or `best_candidate`.
+- `verification.status` is `pending_rescan`, `verified`, or `failed`, and
+  `verification` is `null` in a `publishing` intent before publication.
+  After successful publication, `verification.status` starts as
+  `pending_rescan` (or `verified` if Navidrome already reports the new
+  facts); the successful final state is `apply.status="applied"` with
+  `verification.status="verified"`. A later `verification.status="failed"`
+  flags a metadata mismatch without changing `apply.status="applied"`.
+- **Durable intent example.** Immediately before moving the old file, an
+  apply run atomically persists `apply.status="publishing"` with
+  `temp_path`, the exact non-clobbering `trash_path`, and old/new
+  hashes/sizes/mtimes; the top-level snapshot still has the old facts and
+  `verification` is `null`. For example:
+
+  ```json
+  "apply": {
+    "status": "publishing",
+    "reason": null,
+    "attempted_at": "2027-01-01T12:05:00Z",
+    "old": {"sha256": "<old-hex>", "size": 45234123, "mtime_ns": 1789999999000000000},
+    "new": {"sha256": "<new-hex>", "size": 123456789, "mtime_ns": 1790000000000000000},
+    "temp_path": "/srv/music/Artist/Album/.01 Track.flac.doctor-tmp",
+    "trash_path": "/srv/music/.trash/Artist/Album/01 Track-copy1.flac",
+    "trash_purged_at": null,
+    "verification": null,
+    "rollback": {"performed": false, "reason": null, "restored": false}
+  }
+  ```
+
+  Crash recovery runs at the start of the next apply run before new
+  provider work and reconciles `publishing` intents using the recorded
+  hashes/sizes and paths (ADR-0002). Dry run reports unresolved intents
+  read-only and never repairs them; unresolved manual-recovery states
+  block new apply file operations and are never purged.
 - No credentials, auth parameters, tokens, cookies, request headers, or
   password-bearing URLs are ever written to state. File permissions are
   `0600` where the platform supports them.
@@ -200,8 +268,8 @@ complete state file or the new complete state file, never a partial JSON
 document. If the write fails, the old state file remains and the
 in-memory operation is reported as a state-write failure; a replacement
 already published to a library file is not rolled back solely because the
-state write failed (the next run re-checks and repairs state, and the
-library file is valid).
+state write failed (the persisted `publishing` intent lets the next
+apply run reconcile and finalize state; the library file is valid).
 
 ### 5. Single-run lock
 
@@ -220,11 +288,15 @@ apply run, the dry run may see either the pre- or post-write snapshot.
 
 Replaced files are moved under `<library.root>/.trash/<relative path>`
 with non-clobbering names and an mtime stamped to the replacement time
-(ADR-0002). Apply runs purge only trash entries recorded in doctor state
-whose path still resolves inside `<library.root>/.trash/` and whose age
-from mtime is strictly greater than `trash.retention_days`. Unrecorded
-files in `.trash` and all library files are never deleted. Dry-run only
-reports what would be purged.
+(ADR-0002). The exact trash path is recorded in the durable intent before
+the old file moves. Apply runs purge only trash paths recorded in doctor
+state for entries with `apply.status="applied"` and
+`verification.status` not `failed`, whose path still resolves inside
+`<library.root>/.trash/` and whose age from mtime is strictly greater
+than `trash.retention_days`. Trash paths referenced by `publishing`,
+`failed`, or `rolled_back` entries and unresolved recovery states are
+never purged; unrecorded files in `.trash` and all library files are
+never deleted. Dry-run only reports what would be purged.
 
 ## Consequences
 
@@ -236,6 +308,10 @@ reports what would be purged.
 - Dry-run is genuinely side-effect free, at the cost that repeated dry
   runs against an empty state re-query providers (they cannot cache
   results without writing state).
+- Durable pre-move intents make the crash window between trash move and
+  publish recoverable via recorded paths; unresolved double faults or
+  unverifiable recovery states fail closed and require operator manual
+  recovery.
 - A stale lock requires manual cleanup; this is intentional fail-closed
   behavior.
 - State writes are whole-file rewrites; for a large library each apply
@@ -262,7 +338,8 @@ reports what would be purged.
 - Configuration hot reload, remote configuration services, secret
   managers, and `${VAR}` expansion.
 - Schema migrations beyond rejecting unknown `schema_version`.
-- Deleting library files, automatic lock recovery, or automatic state
-  repair.
+- Deleting library files, automatic lock recovery, automatic repair of
+  corrupt state, or automatic recovery of a double fault/manual-recovery
+  state.
 - Storing provider preferences, API tokens for providers, or Navidrome
   session cookies in doctor state.
