@@ -47,10 +47,13 @@ Owner decisions for v1:
   `subsonic.expose_provider_identifiers` must be enabled (default `true` in
   subshim >= 1.14.0) so search results expose provider-sourced `isrc` and
   `musicBrainzId` fields.
-- **Navidrome real paths are required**: set
-  `Subsonic.DefaultReportRealPath=true` on the server or send
-  `ReportRealPath=true` from the client. Otherwise Navidrome reports
-  simulated paths and doctor must fail closed instead of acting on them.
+- **Navidrome real paths are required**: enable `ReportRealPath` for the
+  doctor player (or set `Subsonic.DefaultReportRealPath=true` as the
+  registration default), and ensure the player can see real paths
+  (admin user, `EnableReportRealPaths`, or plugin context). Navidrome
+  v0.66.0 has no per-request real-path parameter; doctor cannot enable it
+  per request. Otherwise Navidrome reports simulated `fakePath` values
+  and doctor fails closed instead of acting on them.
 - **Identifier coverage may be absent**: provider ISRC/MBID coverage may be
   missing for some tracks or providers, and MBID is not supplied by current
   providers. Tracks or candidates without an exact identifier are not matched
