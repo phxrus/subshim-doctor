@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "subshim-doctor configuration",
+  "description": "Placeholder schema. Configuration keys are pending the subshim-doctor ADR.",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": true
+}
