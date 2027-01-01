@@ -220,7 +220,10 @@ Rules for the schema:
   `failed` means the attempt did not settle successfully (old may be
   intact or a double fault/manual recovery may be required, as described
   by `rollback` and `reason`); `skipped` means apply attempted no file
-  operation. Dry-run never writes state, `apply`, or `best_candidate`.
+  operation. `applied`, terminal `rolled_back`, and post-cleanup `failed`
+  entries clear `temp_path`; it remains set only for `publishing` intents
+  and unresolved manual-recovery states whose temp file may still exist.
+  Dry-run never writes state, `apply`, or `best_candidate`.
 - `verification.status` is `pending_rescan`, `verified`, or `failed`, and
   `verification` is `null` in a `publishing` intent before publication.
   After successful publication, `verification.status` starts as

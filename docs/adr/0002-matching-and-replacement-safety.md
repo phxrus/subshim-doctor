@@ -149,7 +149,7 @@ labels; they never justify renaming:
 |---|---|---|---|
 | `.flac` | native FLAC (`fLaC`, `audio/flac`) | `flac`, `audio/flac` | FLAC-in-MP4 is `audio/mp4`/MP4, **not** `.flac`; actual probe rejects it for `.flac`. |
 | `.mp3` | MPEG audio (MP3, `audio/mpeg`) | `mp3`, `mpeg`, `audio/mpeg` | |
-| `.m4a`, `.mp4` | MP4 audio container (`audio/mp4`; AAC, ALAC, or FLAC-in-MP4) | `flac`, `flac-mp4`, `alac`, `aac`, `aac-mp4`, `he-aac-mp4`, `m4a`, `mp4`, `audio/mp4` | FLAC-in-MP4 belongs only here; probe confirms actual MP4/FLAC bytes. |
+| `.m4a`, `.mp4` | MP4 audio container (`audio/mp4`; AAC, ALAC, or FLAC-in-MP4) | `flac`, `flac-mp4`, `alac`, `aac`, `aac-mp4`, `he-aac`, `he-aac-mp4`, `m4a`, `mp4`, `audio/mp4` | FLAC-in-MP4 belongs only here; probe confirms actual MP4/FLAC bytes. |
 | `.ogg`, `.oga` | Ogg container (`audio/ogg`; Vorbis, Opus, or FLAC-in-Ogg) | `ogg`, `oga`, `vorbis`, `opus`, `audio/ogg` | |
 | `.opus` | Ogg Opus (`audio/ogg` or `audio/opus`) | `opus`, `audio/opus`, `ogg`, `audio/ogg` | |
 | `.wav` | WAV/PCM (`audio/wav`, `audio/x-wav`) | `wav`, `pcm`, `audio/wav`, `audio/x-wav` | |
@@ -166,7 +166,7 @@ known-class ranking):
 | `alac` | lossless ALAC |
 | `pcm`, `wav`, `audio/wav`, `audio/x-wav`, `aiff`, `aif`, `audio/aiff`, `audio/x-aiff` | lossless PCM/AIFF |
 | `mp3`, `mpeg`, `audio/mpeg` | lossy MP3 |
-| `aac`, `aac-mp4`, `he-aac-mp4` | lossy AAC/HE-AAC |
+| `aac`, `aac-mp4`, `he-aac`, `he-aac-mp4` | lossy AAC/HE-AAC |
 | `vorbis` | lossy Vorbis |
 | `opus`, `audio/opus` | lossy Opus |
 | `wma`, `audio/x-ms-wma` | lossy WMA |
@@ -278,9 +278,10 @@ The upgrade decision uses actual bytes, never only reported metadata:
   that write succeeds may the old file move to `.trash`. If a collision
   appears before the move, atomically update the intent with the new
   non-clobbering path before retrying. If the move fails, clean temp,
-  leave the old file intact, and record `apply.status="failed"` with
-  reason. Stamp the trash file's mtime to the replacement time so
-  retention is measured from replacement. Default retention is 30 days
+  clear `temp_path`, leave the old file intact, and record
+  `apply.status="failed"` with reason. Stamp the trash file's mtime to
+  the replacement time so retention is measured from replacement. Default
+  retention is 30 days
   (`trash.retention_days` in ADR-0001). Apply runs purge only when
   `trash.retention_days > 0`; `0` disables purge and keeps retained
   entries indefinitely. When enabled, only recorded trash paths for
@@ -302,31 +303,35 @@ The upgrade decision uses actual bytes, never only reported metadata:
   and the next apply run's recovery finalizes state.
 - **Rollback and crash recovery.** If any step after the trash move but
   before publish fails, restore the old file from the recorded trash path
-  to the original path, clean temp, and record
+  to the original path, clean temp, clear `temp_path`, and record
   `apply.status="rolled_back"` with `rollback.performed=true` and
   `rollback.restored=true`. If restoring the old file also fails (double
   fault), do not claim success: record `apply.status="failed"` with exact
   `trash_path` and destination path, `rollback.restored=false`, keep the
-  recorded trash file (never purge it), and surface manual recovery.
+  recorded trash file (never purge it), preserve `temp_path` if the temp
+  file was not cleaned, and surface manual recovery.
   At the start of every apply run, under the run lock before new provider
   work, reconcile every persisted `apply.status="publishing"` intent
   using recorded hashes/sizes/paths: (a) destination matches
   `new.sha256` and trash holds `old.sha256` -> finalize `applied`
-  (`verified`/`pending_rescan` from `getSong`) and clean temp; (b)
-  destination missing, trash holds `old.sha256`, temp matches
-  `new.sha256` -> restore old to destination, clean temp, record
-  `rolled_back`; (c) destination matches `old.sha256` and trash path is
-  absent -> clean temp, record `failed` with old intact; (d) any
-  mismatch/missing/unverifiable expected file -> change nothing,
-  preserve all recorded paths, report manual recovery, and block further
-  apply file operations until resolved. After reconciling intents, when
-  no unresolved manual-recovery state blocks the run, still under the run
-  lock and before new provider work, sweep non-`.trash` directories under
-  `library.root` (without following symlinks) for hidden regular files
-  whose basename has the form `.<destination filename>.doctor-tmp` (starts
-  with `.` and ends with `.doctor-tmp`) and remove those not named as
-  `temp_path` in any persisted track state, including unresolved recovery
-  states. Recorded `temp_path` values are never swept. This cleans
+  (`verified`/`pending_rescan` from `getSong`), clean temp, and clear
+  `temp_path`; (b) destination missing, trash holds `old.sha256`, temp
+  matches `new.sha256` -> restore old to destination, clean temp, clear
+  `temp_path`, record `rolled_back`; (c) destination matches `old.sha256`
+  and trash path is absent -> clean temp, clear `temp_path`, record
+  `failed` with old intact; (d) any mismatch/missing/unverifiable expected
+  file -> change nothing, preserve all recorded paths, report manual
+  recovery, and block further apply file operations until resolved. After
+  reconciling intents, when no unresolved manual-recovery state blocks
+  the run, still under the run lock and before new provider work, sweep
+  non-`.trash` directories under `library.root` (without following
+  symlinks) for hidden regular files whose basename has the form
+  `.<destination filename>.doctor-tmp` (starts with `.` and ends with
+  `.doctor-tmp`) and remove those not named as `temp_path` in a persisted
+  `publishing` intent or an unresolved manual-recovery state whose temp
+  file is still expected to exist. Terminal `applied`, `rolled_back`, and
+  post-cleanup `failed` entries clear `temp_path`; recorded `temp_path`
+  values of publishing or unresolved states are never swept. This cleans
   crashes during download/verification before a `publishing` intent
   exists; normal failure/cancellation cleans its temp file immediately.
   Dry run reports unresolved intents read-only and never sweeps or
