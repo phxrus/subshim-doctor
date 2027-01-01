@@ -149,7 +149,7 @@ labels; they never justify renaming:
 |---|---|---|---|
 | `.flac` | native FLAC (`fLaC`, `audio/flac`) | `flac`, `audio/flac` | FLAC-in-MP4 is `audio/mp4`/MP4, **not** `.flac`; actual probe rejects it for `.flac`. |
 | `.mp3` | MPEG audio (MP3, `audio/mpeg`) | `mp3`, `mpeg`, `audio/mpeg` | |
-| `.m4a`, `.mp4` | MP4 audio container (`audio/mp4`; AAC, ALAC, or FLAC-in-MP4) | `aac`, `alac`, `m4a`, `mp4`, `audio/mp4`, `flac` | FLAC-in-MP4 belongs only here; probe confirms actual MP4/FLAC bytes. |
+| `.m4a`, `.mp4` | MP4 audio container (`audio/mp4`; AAC, ALAC, or FLAC-in-MP4) | `flac`, `flac-mp4`, `alac`, `aac`, `aac-mp4`, `he-aac-mp4`, `m4a`, `mp4`, `audio/mp4` | FLAC-in-MP4 belongs only here; probe confirms actual MP4/FLAC bytes. |
 | `.ogg`, `.oga` | Ogg container (`audio/ogg`; Vorbis, Opus, or FLAC-in-Ogg) | `ogg`, `oga`, `vorbis`, `opus`, `audio/ogg` | |
 | `.opus` | Ogg Opus (`audio/ogg` or `audio/opus`) | `opus`, `audio/opus`, `ogg`, `audio/ogg` | |
 | `.wav` | WAV/PCM (`audio/wav`, `audio/x-wav`) | `wav`, `pcm`, `audio/wav`, `audio/x-wav` | |
@@ -157,26 +157,55 @@ labels; they never justify renaming:
 | `.wma` | ASF/WMA (`audio/x-ms-wma`) | `wma`, `audio/x-ms-wma` | |
 | any other suffix | no automatic hint compatibility | none | fail closed and report unsupported container. |
 
+Reported codec hint classification (used for compatible-hint filtering and
+known-class ranking):
+
+| Normalized hint labels | Codec class |
+|---|---|
+| `flac`, `audio/flac`, `flac-mp4` | lossless FLAC |
+| `alac` | lossless ALAC |
+| `pcm`, `wav`, `audio/wav`, `audio/x-wav`, `aiff`, `aif`, `audio/aiff`, `audio/x-aiff` | lossless PCM/AIFF |
+| `mp3`, `mpeg`, `audio/mpeg` | lossy MP3 |
+| `aac`, `aac-mp4`, `he-aac-mp4` | lossy AAC/HE-AAC |
+| `vorbis` | lossy Vorbis |
+| `opus`, `audio/opus` | lossy Opus |
+| `wma`, `audio/x-ms-wma` | lossy WMA |
+| `m4a`, `mp4`, `audio/mp4`, `ogg`, `oga`, `audio/ogg` | container-only; no codec class (unknown-class/incomplete hint) |
+
+Container labels that can carry multiple codec classes (`m4a`, `mp4`,
+`audio/mp4`, `ogg`, `oga`, `audio/ogg`) are recognized as compatible only
+with their listed destination suffixes but have no codec class and
+therefore rank as unknown-class/incomplete; WAV/AIFF labels are lossless
+because those destination mappings allow only PCM. Unrecognized hint labels
+are unknown, not known-incompatible.
+
 Candidate selection among accepted exact matches is deterministic:
 
 1. Filter out candidates whose reported codec hint is **known
-   incompatible** with the destination suffix per the table; report them
+   incompatible** with the destination suffix per the tables; report them
    as `container mismatch (reported hint)` without downloading. A missing
-   or unrecognized hint is unknown, not incompatible.
+   or unrecognized hint is unknown, not incompatible; a recognized
+   container-only hint is compatible only with its listed destination
+   suffixes and is unknown-class for ranking.
 2. Rank remaining candidates:
    - **Known-class candidates first.** A candidate is known-class when
-     its reported codec hint maps to a known codec class and, for lossy,
-     a positive `bitrate_kbps` hint is present. Lossless hint > lossy
-     hint. Within lossless, higher known `sample_rate_hz` and
-     `bit_depth` rank higher (unknown as 0, so known values rank above
-     unknown); within lossy, higher `bitrate_kbps` ranks higher
-     (missing/zero bitrate is not known-class).
+     its reported codec hint maps to a lossless or lossy codec class in
+     the classification table and, for lossy, a positive `bitrate_kbps`
+     hint is present. Lossless class > lossy class.
+   - **Within lossless:** rank by the descending lexicographic tuple
+     `(sample_rate_hz, bit_depth)`, using `0` for a missing/unknown value
+     (so known values rank above unknown and the ordering is total).
+     Thus 96000 Hz/16-bit ranks above 48000 Hz/24-bit; equal tuples break
+     by original Subshim `search3` result order.
+   - **Within lossy:** higher `bitrate_kbps` ranks higher; equal bitrates
+     break by original Subshim `search3` result order (missing/zero
+     bitrate is not known-class).
    - **Unknown/incomplete-hint candidates after all known-class
-     candidates** (including Zvuk candidates lacking codec/bitrate, and
-     lossy candidates with no bitrate). They remain eligible for apply
-     probing, tie-broken by original Subshim `search3` result order.
-   - Ties in either group break by original Subshim `search3` result
-     order (deterministic participant interleave).
+     candidates**: includes container-only hints (`m4a`, `mp4`,
+     `audio/mp4`, `ogg`, `oga`, `audio/ogg`), Zvuk candidates lacking
+     codec/bitrate, and lossy candidates without a positive bitrate. They
+     remain eligible for apply probing, tie-broken by original Subshim
+     `search3` result order.
 3. Select only the single highest-ranked candidate as
    `best_candidate`. Apply probes that one candidate; no automatic
    cascade to another candidate on verification failure. Unknown hints do
@@ -230,13 +259,14 @@ The upgrade decision uses actual bytes, never only reported metadata:
 - **Fetch and verify before touching the old file.** Apply fetches the
   candidate through Subshim `/rest/stream` with the provider-prefixed
   candidate ID and a `bitRate=1411` lossless hint (decided v1 fetch,
-  ADR-0003), writing to a sibling temp file in the destination directory
-  (same filesystem, hidden name, restricted permissions). While/after
-  writing: enforce non-empty size, match `Content-Length` when present,
-  compute SHA-256, probe actual container/codec/bitrate/sample rate/bit
-  depth, verify extension/container match and the strict quality
-  threshold above. Use bounded reads/timeouts; never write directly to
-  the destination.
+  ADR-0003), writing to the deterministic hidden sibling temp file
+  `.<destination filename>.doctor-tmp` in the destination directory (same
+  filesystem, restricted permissions; created/truncated only under the
+  run lock). While/after writing: enforce non-empty size, match
+  `Content-Length` when present, compute SHA-256, probe actual
+  container/codec/bitrate/sample rate/bit depth, verify
+  extension/container match and the strict quality threshold above. Use
+  bounded reads/timeouts; never write directly to the destination.
 - **Durable intent and trash move.** After the temp file passes
   verification, select the non-clobbering trash path under
   `<library.root>/.trash/<relative path>` (same relative subdirectories,
@@ -251,12 +281,14 @@ The upgrade decision uses actual bytes, never only reported metadata:
   leave the old file intact, and record `apply.status="failed"` with
   reason. Stamp the trash file's mtime to the replacement time so
   retention is measured from replacement. Default retention is 30 days
-  (`trash.retention_days` in ADR-0001). Apply runs purge only recorded
-  trash paths for entries with `apply.status="applied"` and
-  `verification.status` not `failed` that still resolve under `.trash`
-  and are strictly older than retention; unresolved intent, `failed`,
-  and `rolled_back` paths are never purged, and unrecorded files/library
-  files are never deleted. Dry run never moves or purges.
+  (`trash.retention_days` in ADR-0001). Apply runs purge only when
+  `trash.retention_days > 0`; `0` disables purge and keeps retained
+  entries indefinitely. When enabled, only recorded trash paths for
+  entries with `apply.status="applied"` and `verification.status` not
+  `failed` that still resolve under `.trash` and are strictly older than
+  retention are eligible; unresolved intent, `failed`, and `rolled_back`
+  paths are never purged, and unrecorded files/library files are never
+  deleted. Dry run never moves or purges.
 - **Publish atomically.** Set the verified temp file's mtime forward
   before publication: `max(now_utc, old_mtime + 1s)`, so Navidrome's
   quick scan sees a newer file. Atomically rename the temp file over the
@@ -287,10 +319,20 @@ The upgrade decision uses actual bytes, never only reported metadata:
   absent -> clean temp, record `failed` with old intact; (d) any
   mismatch/missing/unverifiable expected file -> change nothing,
   preserve all recorded paths, report manual recovery, and block further
-  apply file operations until resolved. Dry run reports unresolved
-  intents read-only and never repairs them. Because the exact trash path
-  is persisted before the move, every old file that reaches `.trash` has
-  a recorded path; unresolved intent/recovery paths are never purged.
+  apply file operations until resolved. After reconciling intents, when
+  no unresolved manual-recovery state blocks the run, still under the run
+  lock and before new provider work, sweep non-`.trash` directories under
+  `library.root` (without following symlinks) for hidden regular files
+  whose basename has the form `.<destination filename>.doctor-tmp` (starts
+  with `.` and ends with `.doctor-tmp`) and remove those not named as
+  `temp_path` in any persisted track state, including unresolved recovery
+  states. Recorded `temp_path` values are never swept. This cleans
+  crashes during download/verification before a `publishing` intent
+  exists; normal failure/cancellation cleans its temp file immediately.
+  Dry run reports unresolved intents read-only and never sweeps or
+  repairs temp files. Because the exact trash path is persisted before
+  the move, every old file that reaches `.trash` has a recorded path;
+  unresolved intent/recovery paths are never purged.
 - **Sidecars preserved.** Per-track sidecars such as `.lrc` or cover files
   beside the audio file are left in place untouched; only the audio file
   is moved. No cover work and no sidecar rewriting in v1.
@@ -362,7 +404,8 @@ with an empty state re-query providers. Apply writes state only, never
 provider search caches it owns, and never modifies Navidrome/Subshim
 internals. Dry run reports entries with unresolved
 `apply.status="publishing"` intents as recovery-required and excludes
-them from normal provider work; it never repairs them.
+them from normal provider work; it never repairs them or sweeps temp
+files.
 
 ## Consequences
 
@@ -378,9 +421,11 @@ them from normal provider work; it never repairs them.
 - Two-step trash-then-rename has a small crash window between moves; a
   pre-move durable intent records temp and exact trash paths, and the
   next apply run reconciles it automatically or fails closed for manual
-  recovery. Every old file moved to `.trash` has a recorded path, and
-  unresolved paths are never purged. No library path is ever left
-  containing unverified bytes.
+  recovery. Deterministic `.<destination filename>.doctor-tmp` naming plus
+  the next apply startup sweep removes unreferenced crash leftovers from
+  download/verification before a publishing intent exists. Every old file
+  moved to `.trash` has a recorded path, and unresolved paths are never
+  purged. No library path is ever left containing unverified bytes.
 - Pending rescan means a replacement can be on disk before Navidrome's
   metadata reflects it; doctor explicitly records
   `verification.status="pending_rescan"` (with `apply.status="applied"`)

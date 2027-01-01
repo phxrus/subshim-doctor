@@ -20,8 +20,9 @@ Owner decisions for v1:
 
 - **In-place replacement only**: the replacement file keeps the same path and
   filename.
-- **Exact match only**: match by ISRC first, then by MusicBrainz recording ID
-  (MBID). No fuzzy matching.
+- **Exact match only**: match by ISRC; MusicBrainz recording ID (MBID)
+  matching is deferred in v1 until recording vs release-track semantics are
+  reconciled. No fuzzy matching.
 - **Dry-run by default**: without an explicit apply mode, doctor reports
   planned actions and changes nothing.
 - **Old file to `.trash`**: a replaced file is moved to `.trash` with 30-day

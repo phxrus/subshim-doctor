@@ -63,7 +63,7 @@ that secrets come only from the environment. Passwords, tokens, cookies,
 | `state.path` | `SUBSHIM_DOCTOR_STATE__PATH` | required | Absolute path to the JSON state file. Parent directory must exist. |
 | `state.ttl_days` | `SUBSHIM_DOCTOR_STATE__TTL_DAYS` | `30` | Integer >= 1. Freshness window for check/replacement results. |
 | `dry_run` | `SUBSHIM_DOCTOR_DRY_RUN` | `true` | Read-only mode. `false` from file/env is rejected; only CLI `--apply` may turn it off. |
-| `trash.retention_days` | `SUBSHIM_DOCTOR_TRASH__RETENTION_DAYS` | `30` | Integer >= 0. Days to keep doctor-recorded `.trash` entries; `0` keeps them indefinitely. |
+| `trash.retention_days` | `SUBSHIM_DOCTOR_TRASH__RETENTION_DAYS` | `30` | Integer >= 0. Days to keep doctor-recorded `.trash` entries; `0` disables purge and keeps them indefinitely. |
 | `runtime.concurrency` | `SUBSHIM_DOCTOR_RUNTIME__CONCURRENCY` | `1` | Integer >= 1. Number of tracks checked at once. |
 | `runtime.max_requests_per_second` | `SUBSHIM_DOCTOR_RUNTIME__MAX_REQUESTS_PER_SECOND` | `4` | Number > 0. Global cap for doctor-initiated HTTP requests. |
 | `runtime.request_timeout_seconds` | `SUBSHIM_DOCTOR_RUNTIME__REQUEST_TIMEOUT_SECONDS` | `30` | Number > 0. Per-request timeout. |
@@ -251,9 +251,13 @@ Rules for the schema:
 
   Crash recovery runs at the start of the next apply run before new
   provider work and reconciles `publishing` intents using the recorded
-  hashes/sizes and paths (ADR-0002). Dry run reports unresolved intents
-  read-only and never repairs them; unresolved manual-recovery states
-  block new apply file operations and are never purged.
+  hashes/sizes and paths (ADR-0002). A crash during download or
+  verification, before the publishing intent exists, can leave the
+  deterministic `.<destination filename>.doctor-tmp` sibling without any
+  state record of it; the next apply run sweeps unreferenced doctor temp
+  files under the run lock (ADR-0002). Dry run reports unresolved intents
+  read-only and never sweeps or repairs them; unresolved manual-recovery
+  states block new apply file operations and are never purged.
 - No credentials, auth parameters, tokens, cookies, request headers, or
   password-bearing URLs are ever written to state. File permissions are
   `0600` where the platform supports them.
@@ -289,14 +293,17 @@ apply run, the dry run may see either the pre- or post-write snapshot.
 Replaced files are moved under `<library.root>/.trash/<relative path>`
 with non-clobbering names and an mtime stamped to the replacement time
 (ADR-0002). The exact trash path is recorded in the durable intent before
-the old file moves. Apply runs purge only trash paths recorded in doctor
-state for entries with `apply.status="applied"` and
-`verification.status` not `failed`, whose path still resolves inside
-`<library.root>/.trash/` and whose age from mtime is strictly greater
-than `trash.retention_days`. Trash paths referenced by `publishing`,
-`failed`, or `rolled_back` entries and unresolved recovery states are
-never purged; unrecorded files in `.trash` and all library files are
-never deleted. Dry-run only reports what would be purged.
+the old file moves. Apply runs purge only when `trash.retention_days > 0`;
+with `0`, purge is disabled and retained entries are kept indefinitely.
+When purging is enabled, only trash paths recorded in doctor state for
+entries with `apply.status="applied"` and `verification.status` not
+`failed`, whose path still resolves inside `<library.root>/.trash/` and
+whose age from mtime is strictly greater than `trash.retention_days`, are
+eligible. Trash paths referenced by `publishing`, `failed`, or
+`rolled_back` entries and unresolved recovery states are never purged;
+unrecorded files in `.trash` and all library files are never deleted.
+Dry-run only reports what would be purged, and reports nothing when
+`trash.retention_days` is `0`.
 
 ## Consequences
 

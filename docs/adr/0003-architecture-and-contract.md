@@ -50,7 +50,8 @@ A single-process CLI with clear boundaries:
 - **Matcher and quality probe** (ADR-0002): normalize/filter exact
   identifiers, probe actual local/temp audio, compare quality.
 - **Replacer**: temp download, verify, trash move, atomic publish,
-  durable intent/rollback, crash recovery, rescan verification.
+  durable intent/rollback, crash recovery, orphan temp sweep, rescan
+  verification.
 - **Reporter**: per-track decisions, skip/match counters, per-provider
   identifier coverage; no secrets.
 
@@ -202,7 +203,8 @@ quality hint, not a lossless guarantee.
   and a cached local file may be served ignoring quality; doctor's
   actual-byte verification handles both. A future Subshim per-candidate
   quality parameter or `/download` quality support is not needed for v1.
-- Download bytes go to a sibling temp file in the destination directory
+- Download bytes go to a deterministic hidden sibling temp file
+  `.<destination filename>.doctor-tmp` in the destination directory
   (same filesystem) only in apply mode, with bounded read timeout and
   size from config/Content-Length; no candidate bytes are fetched in dry
   run or for tracks without an exact match.
@@ -261,8 +263,9 @@ own risk.
   conservative pacing; progress/reporting is required, not high
   concurrency. No synthetic parallelism beyond configured values.
 - Bounded prefetch is not allowed across writes: at most configured
-  tracks in flight, each with its own temp file cleaned up on
-  failure/cancellation.
+  tracks in flight, each with its own deterministic temp file cleaned up
+  on failure/cancellation, with crash leftovers removed by the next apply
+  startup sweep.
 
 ### 7. Failure handling and isolation
 
@@ -275,16 +278,23 @@ own risk.
   verification failure leaves the old file intact, cleans the temp file,
   reports the reason, and continues with other tracks.
 - **Publish failures:** rollback old file from trash as ADR-0002; a
-  double fault is reported with exact paths and marked failed. Partial
-  temp files are never left in the library.
+  double fault is reported with exact paths and marked failed. A partial
+  temp file is never published at a library path; normal
+  failure/cancellation cleans it immediately, and any crash leftover is
+  removed by the next apply startup sweep.
 - **Crash recovery:** every apply run first reconciles persisted
   `apply.status="publishing"` intents under the lock using recorded
   old/new hashes, sizes, temp path, and exact trash path (ADR-0002). A
   completed publish is finalized as `applied`; a pre-publish crash
   restores the old file and records `rolled_back`; an unverifiable or
   double-fault state is preserved and reported for manual recovery,
-  blocking new apply file operations until resolved. Dry run reports
-  unresolved intents read-only.
+  blocking new apply file operations until resolved. When no unresolved
+  manual-recovery state blocks the run, the same startup pass sweeps
+  unreferenced stale `.<destination filename>.doctor-tmp` files under
+  `library.root` (excluding `.trash`) before new provider work, so a
+  crash during download/verification before any `publishing` intent is
+  cleaned up.
+  Dry run reports unresolved intents read-only and never sweeps.
 - **State write failure after publish:** valid replacement stays in
   place; the persisted `publishing` intent remains, the failure is
   reported, and the next apply run's recovery finalizes state. It is not
