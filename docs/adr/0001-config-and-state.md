@@ -1,6 +1,6 @@
 # ADR-0001: Configuration and state
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0002-matching-and-replacement-safety.md;
@@ -24,8 +24,8 @@ never expose secrets, and survive an interrupted write.
 
 ## Decision
 
-The v1 positions below are proposed decisions pending owner acceptance,
-including the reviewer-recommended resolutions recorded in this ADR set.
+The v1 positions below are accepted decisions, including the
+reviewer-recommended resolutions recorded in this ADR set.
 
 ### 1. Configuration loading and precedence
 

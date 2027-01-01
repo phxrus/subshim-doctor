@@ -6,7 +6,7 @@ Safe, conservative library quality replacement for Navidrome using
 ## Status
 
 Milestone 1.16.0 kickoff. This repository is a skeleton: there is no domain
-logic yet, and design documents under `docs/adr/` are pending.
+logic yet, and the v1 design documents under `docs/adr/` are accepted.
 
 ## Purpose
 

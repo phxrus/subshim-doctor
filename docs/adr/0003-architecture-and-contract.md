@@ -1,6 +1,6 @@
 # ADR-0003: Architecture and external contracts
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
@@ -35,8 +35,8 @@ unreliable on network mounts and WSL2, while quick scan depends on mtime.
 
 ## Decision
 
-The v1 positions below are proposed decisions pending owner acceptance,
-including the reviewer-recommended resolutions recorded in this ADR set.
+The v1 positions below are accepted decisions, including the
+reviewer-recommended resolutions recorded in this ADR set.
 
 ### 1. Components and flow
 
@@ -77,8 +77,8 @@ research):
 | `getSong` | Authoritative single-song read before replacement and post-replacement verification by stored song Id. |
 | `search3` | Targeted lookup/verification fallback only (for example when `getSong` by stored Id is not found); never bulk enumeration and never acceptance matching. |
 
-Decided v1 position (pending owner acceptance): paged `getAlbumList2`
-albums plus `getAlbum` songs, authoritative `getSong`, and `search3`
+Accepted v1 position: paged `getAlbumList2` albums plus `getAlbum` songs,
+authoritative `getSong`, and `search3`
 fallback is accepted as viable against Navidrome v0.66.0.
 
 Doctor never calls Navidrome scan-trigger endpoints (`startScan` or any
@@ -157,8 +157,8 @@ absent fields are absent, never synthesized.
   them. Unknown hints rank after known-class hints, remain eligible for
   apply probing, and are reported unverified in dry run; actual bytes
   remain the acceptance gate.
-- **Zero live identifier coverage.** Decided v1 position (pending owner
-  acceptance): accept fail-closed zero-match behavior and per-provider
+- **Zero live identifier coverage.** Accepted v1 position: accept
+  fail-closed zero-match behavior and per-provider
   coverage reporting (item 379 measured 0 non-empty ISRC and 0 MBID
   across 700 unique tracks). Provider ISRC mapping and enrichment are
   separate owner scope, not a doctor v1 requirement or dependency. With
@@ -172,8 +172,8 @@ absent fields are absent, never synthesized.
 
 ### 4. Candidate audio fetch: provider and quality pinning
 
-Decided v1 position (pending owner acceptance): for an accepted exact
-candidate, apply fetches bytes with:
+Accepted v1 position: for an accepted exact candidate, apply fetches bytes
+with:
 
 `GET /rest/stream?id=<provider-prefixed-song-id>&bitRate=1411`
 
@@ -214,7 +214,7 @@ quality hint, not a lossless guarantee.
 Operator/Navidrome owns scanning; doctor v1 never triggers scans (see
 ADR-0002 section 5 for the verification algorithm). Contract points:
 
-- **Pending rescan (decided v1 position, pending owner acceptance):**
+- **Pending rescan (accepted v1 position):**
   no scan trigger is required for v1; a replacement may be published with
   `apply.status="applied"` and `verification.status="pending_rescan"`.
   Doctor records the state, instructs the operator to rescan, and

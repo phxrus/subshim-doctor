@@ -1,6 +1,6 @@
 # ADR-0002: Exact matching, quality threshold, and replacement safety
 
-Status: Proposed
+Status: Accepted
 Date: 2027-01-01
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
@@ -35,16 +35,16 @@ Repository and live facts constrain what matching data exists:
   `/tracks` responses had no `isrc` key at all (absent, not empty); Zvuk
   exposes no ISRC, and no provider maps MBIDs. Documentation saying a
   provider can map ISRC does not establish live coverage; this ADR does
-  not assume it. Decided v1 position (pending owner acceptance): accept
-  fail-closed zero-match behavior and per-provider coverage reporting;
+  not assume it. Accepted v1 position: accept fail-closed zero-match
+  behavior and per-provider coverage reporting;
   provider ISRC mapping and enrichment are separate owner scope, not a
   doctor v1 requirement or dependency.
 - Subshim's `musicBrainzId` comes from `Track.musicbrainz_trackid`
   (ADR-0036 calls this the recording ID). Navidrome's tag mapping notes
   that `musicbrainz_trackid` is also associated with release-track
   metadata, while its `MbzRecordingID` comes from the recording-ID tag.
-  Decided v1 position (pending owner acceptance): MBID matching is exact
-  normalized string equality only, with no synthesis or fuzzy matching;
+  Accepted v1 position: MBID matching is exact normalized string equality
+  only, with no synthesis or fuzzy matching;
   the MBID leg stays inert/deferred in v1 until owner and Subshim
   reconcile Navidrome `MbzRecordingID` with Subshim's release-track
   `musicbrainz_trackid` semantics. MBID is not a v1 acceptance
@@ -52,8 +52,8 @@ Repository and live facts constrain what matching data exists:
 
 ## Decision
 
-The v1 positions below are proposed decisions pending owner acceptance,
-including the reviewer-recommended resolutions recorded in this ADR set.
+The v1 positions below are accepted decisions, including the
+reviewer-recommended resolutions recorded in this ADR set.
 
 ### 1. Identifier normalization and absence rules
 
@@ -346,9 +346,9 @@ The upgrade decision uses actual bytes, never only reported metadata:
 
 Navidrome (operator or its watcher) owns scanning. Doctor v1 never calls
 a scan trigger and never starts/resumes jobs in Navidrome. The operator
-is told that a rescan is required after a replacement. Decided v1
-position (pending owner acceptance): pending rescan without a scan
-trigger is accepted for v1; doctor records `apply.status="applied"` with
+is told that a rescan is required after a replacement. Accepted v1
+position: pending rescan without a scan trigger is accepted for v1;
+doctor records `apply.status="applied"` with
 `verification.status="pending_rescan"`, instructs the operator to rescan,
 and re-verifies via the stored song `Id` on later runs.
 
@@ -402,8 +402,8 @@ coverage). Match and skip counters include
 example, zero provider identifier coverage). Reports are placed in
 logs/stdout and never contain credentials or auth parameters.
 
-Decided v1 position (pending owner acceptance): dry run never writes
-state (no state, lock, temp, trash, or library writes). It may read fresh
+Accepted v1 position: dry run never writes state (no state, lock, temp,
+trash, or library writes). It may read fresh
 existing state and reports planned actions unverified; repeated dry runs
 with an empty state re-query providers. Apply writes state only, never
 provider search caches it owns, and never modifies Navidrome/Subshim
