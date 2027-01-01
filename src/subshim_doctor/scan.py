@@ -92,6 +92,7 @@ class TrackOutcome:
     matched_candidate: MatchedCandidateInfo | None = None
     failure_category: str | None = None
     candidate_coverage: tuple[CandidateCoverage, ...] = ()
+    conflicting_candidates_rejected: int = 0
     local_has_isrc: bool = False
     local_has_mbid: bool = False
 
@@ -451,8 +452,15 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
         for candidate in candidates
     )
     matches = exact_isrc_matches(song.isrcs, candidates)
-    conflicts = any(
-        is_conflicting_isrc(song.isrcs, candidate) for candidate in candidates
+    conflict_rejections = sum(
+        1 for candidate in candidates if is_conflicting_isrc(song.isrcs, candidate)
+    )
+    conflicts = conflict_rejections > 0
+    conflict_candidate_note = (
+        f"; {conflict_rejections} candidate(s) rejected for non-matching ISRC "
+        "(candidate-level veto)"
+        if conflict_rejections
+        else ""
     )
 
     if matches:
@@ -473,18 +481,17 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
                 + ", ".join(sorted(set(filtered_labels)))
             )
         if not accepted:
-            reasons_list = ["container mismatch (reported hint)"]
-            if conflicts:
-                reasons_list.append("conflicting ISRC")
             return TrackOutcome(
                 **base,
                 status="skipped",
-                reasons=_unique_reasons(reasons_list),
+                reasons=("container mismatch (reported hint)",),
                 detail=(
                     f"all {len(matches)} exact ISRC candidate(s) filtered as known "
-                    f"container-incompatible{filtered_note}; nothing fetched"
+                    f"container-incompatible{filtered_note}{conflict_candidate_note}; "
+                    "nothing fetched"
                 ),
                 candidate_coverage=candidate_coverage,
+                conflicting_candidates_rejected=conflict_rejections,
             )
 
         accepted_sorted = sorted(
@@ -503,8 +510,6 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
             and "candidate hints unknown/unverified" not in reason_items
         ):
             reason_items.append("candidate hints unknown/unverified")
-        if conflicts:
-            reason_items.append("conflicting ISRC")
         if filtered_labels:
             reason_items.append("container mismatch (reported hint)")
         if decision.eligible:
@@ -512,10 +517,8 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
             detail = (
                 "exact ISRC match; would replace in apply "
                 "(planned only, unverified in dry run); "
-                f"quality: {decision.detail}{filtered_note}"
+                f"quality: {decision.detail}{filtered_note}{conflict_candidate_note}"
             )
-            if conflicts:
-                detail = f"{detail}; conflicting ISRC candidate(s) vetoed"
             return TrackOutcome(
                 **base,
                 status="matched",
@@ -531,19 +534,19 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
                     quality_detail=decision.detail,
                 ),
                 candidate_coverage=candidate_coverage,
+                conflicting_candidates_rejected=conflict_rejections,
             )
         detail = (
             f"exact ISRC match rejected by quality threshold: {decision.detail}"
-            f"{filtered_note}; nothing fetched"
+            f"{filtered_note}{conflict_candidate_note}; nothing fetched"
         )
-        if conflicts:
-            detail = f"{detail}; conflicting ISRC candidate(s) vetoed"
         return TrackOutcome(
             **base,
             status="skipped",
             reasons=_unique_reasons(reason_items),
             detail=detail,
             candidate_coverage=candidate_coverage,
+            conflicting_candidates_rejected=conflict_rejections,
         )
 
     reason_items = ["no ISRC match"]
@@ -573,6 +576,7 @@ def _process_track(context: _TrackContext) -> TrackOutcome:
         reasons=_unique_reasons(reason_items),
         detail=detail,
         candidate_coverage=candidate_coverage,
+        conflicting_candidates_rejected=conflict_rejections,
     )
 
 
@@ -588,6 +592,7 @@ def _aggregate_report(
     local_mbid_count = 0
     provider_totals: dict[str, list[int]] = {}
     matched = 0
+    conflict_candidates_rejected = 0
     for outcome in outcomes:
         if outcome.local_has_isrc:
             local_isrc_count += 1
@@ -608,10 +613,13 @@ def _aggregate_report(
                 stats[1] += 1
             if coverage.has_mbid:
                 stats[2] += 1
+        conflict_candidates_rejected += outcome.conflicting_candidates_rejected
         if outcome.status == "matched":
             matched += 1
     counters["matched"] = matched
     counters["would_replace"] = matched
+    if conflict_candidates_rejected:
+        counters["non-matching ISRC candidates rejected"] = conflict_candidates_rejected
     provider_coverage = {
         provider: CoverageStats(total=stats[0], with_isrc=stats[1], with_mbid=stats[2])
         for provider, stats in sorted(provider_totals.items())

@@ -220,12 +220,16 @@ def make_library_handler(
 
 
 def build_flac_bytes(
-    *, sample_rate: int = 44100, bit_depth: int = 16, total_samples: int | None = None
+    *,
+    sample_rate: int = 44100,
+    bit_depth: int = 16,
+    channels: int = 2,
+    total_samples: int | None = None,
 ) -> bytes:
     samples = sample_rate * 5 if total_samples is None else total_samples
-    packed = ((sample_rate << 44) | ((bit_depth - 1) << 36) | samples).to_bytes(
-        8, "big"
-    )
+    packed = (
+        (sample_rate << 44) | ((channels - 1) << 41) | ((bit_depth - 1) << 36) | samples
+    ).to_bytes(8, "big")
     streaminfo = bytes(10) + packed + bytes(16)
     assert len(streaminfo) == 34
     return b"fLaC" + b"\x80" + (34).to_bytes(3, "big") + streaminfo + bytes(16)
@@ -236,6 +240,7 @@ def write_flac(
     *,
     sample_rate: int = 44100,
     bit_depth: int = 16,
+    channels: int = 2,
     total_samples: int | None = None,
 ) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -243,7 +248,63 @@ def write_flac(
         build_flac_bytes(
             sample_rate=sample_rate,
             bit_depth=bit_depth,
+            channels=channels,
             total_samples=total_samples,
+        )
+    )
+    return path
+
+
+def _mp4_box(box_type: bytes, payload: bytes) -> bytes:
+    return struct.pack(">I", 8 + len(payload)) + box_type + payload
+
+
+def build_mp4_audio_bytes(
+    *,
+    codec: str,
+    sample_rate: int = 44100,
+    bit_depth: int | None = 16,
+    channels: int = 2,
+) -> bytes:
+    fourcc = codec.encode("ascii")
+    assert len(fourcc) == 4
+    samplesize = 0 if bit_depth is None else bit_depth
+    sample_entry = (
+        bytes(6)
+        + struct.pack(">H", 1)
+        + struct.pack(">HH", 0, 0)
+        + bytes(4)
+        + struct.pack(">HH", channels, samplesize)
+        + bytes(2)
+        + bytes(2)
+        + struct.pack(">I", sample_rate << 16)
+    )
+    assert len(sample_entry) == 28
+    stsd_entry = struct.pack(">I", 8 + len(sample_entry)) + fourcc + sample_entry
+    stsd = _mp4_box(b"stsd", bytes(4) + struct.pack(">I", 1) + stsd_entry)
+    stbl = _mp4_box(b"stbl", stsd)
+    minf = _mp4_box(b"minf", stbl)
+    hdlr = _mp4_box(b"hdlr", bytes(8) + b"soun" + bytes(12))
+    mdia = _mp4_box(b"mdia", hdlr + minf)
+    trak = _mp4_box(b"trak", mdia)
+    return _mp4_box(b"moov", trak)
+
+
+def write_mp4_audio(
+    path: Path,
+    *,
+    codec: str,
+    sample_rate: int = 44100,
+    bit_depth: int | None = 16,
+    channels: int = 2,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        build_mp4_audio_bytes(
+            codec=codec,
+            sample_rate=sample_rate,
+            bit_depth=bit_depth,
+            channels=channels,
         )
     )
     return path
@@ -327,6 +388,44 @@ def build_vorbis_ogg_bytes(*, sample_rate: int = 44100) -> bytes:
 def build_opus_ogg_bytes() -> bytes:
     payload = b"OpusHead" + struct.pack("<BBHIhB", 1, 2, 0, 48000, 0, 0)
     return build_ogg_page(payload)
+
+
+def build_flac_ogg_bytes(
+    *,
+    sample_rate: int = 44100,
+    bit_depth: int = 16,
+    channels: int = 2,
+    total_samples: int | None = None,
+) -> bytes:
+    samples = sample_rate * 5 if total_samples is None else total_samples
+    flac = build_flac_bytes(
+        sample_rate=sample_rate,
+        bit_depth=bit_depth,
+        channels=channels,
+        total_samples=samples,
+    )
+    payload = b"\x7fFLAC\x01\x00\x00\x01" + flac
+    return build_ogg_page(payload, granule=samples)
+
+
+def write_flac_ogg(
+    path: Path,
+    *,
+    sample_rate: int = 44100,
+    bit_depth: int = 16,
+    channels: int = 2,
+    total_samples: int | None = None,
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        build_flac_ogg_bytes(
+            sample_rate=sample_rate,
+            bit_depth=bit_depth,
+            channels=channels,
+            total_samples=total_samples,
+        )
+    )
+    return path
 
 
 def write_ogg_vorbis(path: Path, *, sample_rate: int = 44100) -> Path:

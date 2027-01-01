@@ -58,7 +58,7 @@ def _parse_flac_streaminfo(
         raise ProbeError("truncated FLAC STREAMINFO")
     packed = int.from_bytes(streaminfo[10:18], "big")
     sample_rate = (packed >> 44) & 0xFFFFF
-    bit_depth = ((packed >> 36) & 0xFF) + 1
+    bit_depth = ((packed >> 36) & 0x1F) + 1
     total_samples = packed & 0xFFFFFFFFF
     bitrate: float | None = None
     if sample_rate > 0 and total_samples > 0:
@@ -223,7 +223,7 @@ def _mp4_audio_entry(
         if len(sample_entry) < 28:
             continue
         fourcc = fourcc_bytes.decode("ascii", errors="replace").lower()
-        bit_depth_raw = int.from_bytes(sample_entry[16:18], "big")
+        bit_depth_raw = int.from_bytes(sample_entry[18:20], "big")
         sample_rate = int.from_bytes(sample_entry[24:28], "big") >> 16
         bit_depth = bit_depth_raw if bit_depth_raw > 0 else None
         return fourcc, sample_rate or None, bit_depth

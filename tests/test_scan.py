@@ -22,6 +22,7 @@ from tests.conftest import (
     make_settings,
     song_payload,
     write_flac,
+    write_mp4_audio,
 )
 
 NOW = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)
@@ -244,6 +245,104 @@ def test_conflicting_isrc_reported_as_veto(tmp_path: Path) -> None:
     assert "mbid deferred" in outcome.reasons
     assert "no identifier (mbid)" not in outcome.reasons
     assert "conflicting ISRC: 1" in report.render()
+
+
+def test_matching_candidate_accepted_without_track_conflict_reason(
+    tmp_path: Path,
+) -> None:
+    settings = make_settings(tmp_path)
+    track = write_flac(settings.library.root / "a.flac")
+    transport = FakeTransport(
+        make_library_handler(
+            library(
+                song_payload(
+                    "song-1",
+                    track,
+                    isrc="USABC1200001",
+                    mbid="abcdef01-2345-6789-abcd-ef0123456789",
+                )
+            ),
+            search={
+                "Artist Title": [
+                    candidate_payload(
+                        "yandex:track:conflict",
+                        isrc="USABC1200002",
+                        suffix="flac",
+                        content_type="audio/flac",
+                        sampling_rate=96000,
+                        bit_depth=24,
+                    ),
+                    candidate_payload(
+                        "yandex:track:match",
+                        isrc="USABC1200001",
+                        suffix="flac",
+                        content_type="audio/flac",
+                        sampling_rate=96000,
+                        bit_depth=24,
+                    ),
+                ]
+            },
+        )
+    )
+    report = run(settings, transport)
+    outcome = report.tracks[0]
+    assert outcome.status == "matched"
+    assert report.matched == 1
+    assert report.would_replace == 1
+    assert outcome.matched_candidate is not None
+    assert outcome.matched_candidate.subshim_id == "yandex:track:match"
+    assert "conflicting ISRC" not in outcome.reasons
+    assert "conflicting ISRC" not in outcome.detail
+    assert report.counters["conflicting ISRC"] == 0
+    assert report.counters["non-matching ISRC candidates rejected"] == 1
+    assert outcome.conflicting_candidates_rejected == 1
+    assert (
+        "1 candidate(s) rejected for non-matching ISRC (candidate-level veto)"
+        in outcome.detail
+    )
+    rendered = report.render()
+    assert "conflicting ISRC: 0" in rendered
+    assert "non-matching ISRC candidates rejected: 1" in rendered
+
+
+def test_local_mp4_missing_bit_depth_is_unknown_quality(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    track = write_mp4_audio(
+        settings.library.root / "a.m4a",
+        codec="alac",
+        sample_rate=48000,
+        bit_depth=None,
+        channels=2,
+    )
+    transport = FakeTransport(
+        make_library_handler(
+            library(
+                song_payload(
+                    "song-1",
+                    track,
+                    isrc="USABC1200001",
+                    mbid="abcdef01-2345-6789-abcd-ef0123456789",
+                )
+            ),
+            search={
+                "Artist Title": [
+                    candidate_payload(
+                        "yandex:track:1",
+                        isrc="USABC1200001",
+                        suffix="flac",
+                        content_type="audio/mp4",
+                        sampling_rate=96000,
+                        bit_depth=24,
+                    )
+                ]
+            },
+        )
+    )
+    report = run(settings, transport)
+    outcome = report.tracks[0]
+    assert outcome.status == "skipped"
+    assert outcome.reasons == ("unknown quality",)
+    assert "local lossless sample rate or bit depth is unknown" in outcome.detail
 
 
 def test_matched_exact_isrc_better_lossless_reports_planned_unverified(
