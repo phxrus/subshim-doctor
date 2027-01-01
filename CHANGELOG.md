@@ -14,4 +14,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   exact ISRC and deterministic reported-hint ranking, read-only state
   freshness and recovery-intent reporting, and redacted human-readable report
   output. Apply/replacement is not implemented and remains gated on provider
-  identifier coverage greater than zero.
+  identifier coverage greater than zero. (#3)
