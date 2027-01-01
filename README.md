@@ -5,8 +5,48 @@ Safe, conservative library quality replacement for Navidrome using
 
 ## Status
 
-Milestone 1.16.0 kickoff. This repository is a skeleton: there is no domain
-logic yet, and the v1 design documents under `docs/adr/` are accepted.
+Milestone 1.16.0 kickoff. The first read-only dry-run scan is implemented:
+it reads Navidrome metadata, local audio headers, existing state, and Subshim
+`search3` candidates, and prints a fail-closed report. Apply/replacement is
+not implemented and remains gated on live provider identifier coverage
+`N/700 > 0`. The v1 design documents under `docs/adr/` are accepted.
+
+## Usage
+
+Configuration follows `docs/adr/0001-config-and-state.md` and
+`docs/config.schema.json` (YAML keys, `SUBSHIM_DOCTOR_*` environment
+overrides; passwords are environment-only). The default config path is
+`./config.yaml` when no `--config PATH` is given; a missing default file uses
+defaults plus environment, while an explicitly requested missing file fails
+startup.
+
+```sh
+subshim-doctor --config /path/to/config.yaml scan --dry-run
+# or via Python module:
+python -m subshim_doctor scan --dry-run
+```
+
+Dry run is read-only: it never writes or creates the state file, lock, temp
+file, trash, or library files, and never requests candidate audio streams. It
+may read fresh existing state entries to skip provider queries, and reports
+planned replacements as unverified. Tracks with unresolved
+`apply.status="publishing"` state entries are reported as recovery-required
+and excluded from provider work.
+
+`--apply` is not implemented in this milestone and exits with status 2
+without reading configuration or contacting servers; apply/replacement may
+only become meaningful once live provider identifier coverage `N/700 > 0`
+(re-measured after core items 414/415). With current live coverage `0/700`
+is the expected identifier coverage; skipped tracks with
+`no identifier (isrc)` / `no identifier (mbid)` / `mbid deferred` are correct
+fail-closed behavior. MBID matching is deferred in v1.
+
+The scan report is printed to stdout and includes per-track status, reasons,
+candidate hints marked unverified, local/provider identifier coverage, and
+failure categories. Secrets are redacted from reports and errors. Any
+configuration error exits 2; fatal runtime errors (invalid state, Navidrome
+failure, unsafe library path, Subshim authentication failure) exit 1;
+per-track Subshim failures are isolated and reported.
 
 ## Purpose
 

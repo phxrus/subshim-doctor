@@ -1,8 +1,130 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/phxrus/subshim-doctor/docs/config.schema.json",
   "title": "subshim-doctor configuration",
-  "description": "Placeholder schema. Configuration keys are pending the subshim-doctor ADR.",
+  "description": "YAML configuration surface for subshim-doctor (ADR-0001). Secrets are environment-only and must not appear in YAML. Unknown keys are rejected.",
   "type": "object",
-  "properties": {},
-  "additionalProperties": true
+  "additionalProperties": false,
+  "properties": {
+    "navidrome": {
+      "type": "object",
+      "description": "Navidrome / Subsonic API connection.",
+      "additionalProperties": false,
+      "required": ["url", "username"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@]+",
+          "description": "Navidrome base URL (HTTP/HTTPS, no userinfo, query, or fragment). Required. Environment: SUBSHIM_DOCTOR_NAVIDROME__URL."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Navidrome/Subsonic API user. Required. Environment: SUBSHIM_DOCTOR_NAVIDROME__USERNAME."
+        },
+        "password": {
+          "description": "Forbidden in YAML. Set via SUBSHIM_DOCTOR_NAVIDROME__PASSWORD only.",
+          "not": {}
+        }
+      }
+    },
+    "subshim": {
+      "type": "object",
+      "description": "Subshim API connection.",
+      "additionalProperties": false,
+      "required": ["url", "username"],
+      "properties": {
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://[^/?#@]+",
+          "description": "Subshim base URL (HTTP/HTTPS, no userinfo, query, or fragment). Required. Environment: SUBSHIM_DOCTOR_SUBSHIM__URL."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Subshim API user. Required. Environment: SUBSHIM_DOCTOR_SUBSHIM__USERNAME."
+        },
+        "password": {
+          "description": "Forbidden in YAML. Set via SUBSHIM_DOCTOR_SUBSHIM__PASSWORD only.",
+          "not": {}
+        }
+      }
+    },
+    "library": {
+      "type": "object",
+      "description": "Local music library boundary.",
+      "additionalProperties": false,
+      "required": ["root"],
+      "properties": {
+        "root": {
+          "type": "string",
+          "description": "Absolute path to the existing library directory; all real paths must resolve within it. Required. Environment: SUBSHIM_DOCTOR_LIBRARY__ROOT."
+        }
+      }
+    },
+    "state": {
+      "type": "object",
+      "description": "Persistent state file written only by apply runs.",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path to the JSON state file; parent directory must exist and be writable. Required. Environment: SUBSHIM_DOCTOR_STATE__PATH."
+        },
+        "ttl_days": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 30,
+          "description": "Freshness window in days for cached check results. Environment: SUBSHIM_DOCTOR_STATE__TTL_DAYS."
+        }
+      }
+    },
+    "dry_run": {
+      "type": "boolean",
+      "const": true,
+      "default": true,
+      "description": "Read-only mode. false is rejected from YAML/env; apply mode is CLI-only and not implemented in this milestone. Environment: SUBSHIM_DOCTOR_DRY_RUN."
+    },
+    "trash": {
+      "type": "object",
+      "description": "Trash retention for future apply runs.",
+      "additionalProperties": false,
+      "properties": {
+        "retention_days": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 30,
+          "description": "Days to keep doctor-recorded .trash entries; 0 disables purge. Environment: SUBSHIM_DOCTOR_TRASH__RETENTION_DAYS."
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "Runtime limits for HTTP and per-track work.",
+      "additionalProperties": false,
+      "properties": {
+        "concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Number of tracks checked at once. Environment: SUBSHIM_DOCTOR_RUNTIME__CONCURRENCY."
+        },
+        "max_requests_per_second": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 4,
+          "description": "Global cap for doctor-initiated HTTP requests. Environment: SUBSHIM_DOCTOR_RUNTIME__MAX_REQUESTS_PER_SECOND."
+        },
+        "request_timeout_seconds": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 30,
+          "description": "Per-request HTTP timeout in seconds. Environment: SUBSHIM_DOCTOR_RUNTIME__REQUEST_TIMEOUT_SECONDS."
+        }
+      }
+    }
+  }
 }
