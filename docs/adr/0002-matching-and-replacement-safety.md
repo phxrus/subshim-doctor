@@ -2,6 +2,10 @@
 
 Status: Accepted
 Date: 2027-01-01
+Amended: 2027-01-02 (proposed 1.17.0 amendment: enrichment-derived
+identifiers, recording-MBID matching, ISRC normalization, strict
+unique/+-2 s matching, and --apply gate; owner acceptance pending; see
+"Amendment 2027-01-02" below)
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
 docs/adr/0003-architecture-and-contract.md; subshim
@@ -411,6 +415,227 @@ internals. Dry run reports entries with unresolved
 `apply.status="publishing"` intents as recovery-required and excludes
 them from normal provider work; it never repairs them or sweeps temp
 files.
+
+## Amendment 2027-01-02: Enrichment-derived identifiers and apply policy (1.17.0)
+
+Status: Proposed (owner acceptance pending; owner decisions items 423,
+424; docs PR item 433)
+
+This amendment updates matching signals, identifier normalization,
+candidate selection, reporting, and the `--apply` gate for 1.17.0
+(identifier coverage plus `subshim-doctor --apply`). Existing accepted
+decisions remain in force except where explicitly superseded below.
+
+### 1. Matching signals and enrichment boundary
+
+For 1.17.0, doctor's matching signals are:
+
+- **Provider ISRC**: exact normalized ISRC from Subshim `search3` (and
+  the local track's normalized ISRC from Navidrome).
+- **MusicBrainz recording ID (MBID)**: exact normalized recording-ID
+  match; active in 1.17.0 (section 3).
+- **Enrichment-derived identifiers**: doctor may consume persisted
+  enrichment-derived identifiers when present in Subshim data, subject
+  to the high-confidence gate in section 2; a derived ISRC is not an
+  exact provider value.
+
+Doctor itself **never performs or enables enrichment**. Enrichment stays
+a Subshim/provider concern: opt-in, disabled by default, and controlled
+by Subshim configuration/provenance (`Track.extra["enrichment"]`).
+Doctor does not call MusicBrainz or any other enricher, does not trigger
+batch enrichment, does not enable or alter Subshim enrichment settings,
+and never requires enrichment to run. Without persisted enrichment,
+doctor uses provider-sourced identifiers only.
+
+Provenance of record remains in Subshim `Track.extra["enrichment"]`
+with `source`/provider and `fetched_at` (plus the other ADR-0025
+provenance fields). The doctor report shows provenance (source/provider,
+`fetched_at`, and that the identifier is enrichment-derived) for
+enrichment-derived identifiers it considers or uses. Doctor never
+fabricates provenance; missing provenance fails the high-confidence gate
+in section 2.
+
+### 2. Enrichment-derived ISRC high-confidence gate
+
+Provider-supplied ISRC and recording ID remain exact-match inputs
+(still unverified third-party data). An enrichment-derived ISRC is
+**derived, not exact** and may authorize a replacement only with high
+confidence, meaning all of:
+
+- the candidate is backed by an exact MusicBrainz recording-ID match
+  between the local track and the candidate (normalized recording-ID
+  equality; never fuzzy title/artist matching);
+- the report shows provenance (source/provider, `fetched_at`, and
+  enrichment-derived status);
+- the conflicting-ISRC veto in section 5 holds between provider and
+  derived values as well as across providers and candidates; and
+- all other strict rules in section 5 (unique match, duration tolerance
+  +/-2 s, fail-closed) are satisfied.
+
+When confidence is lacking (no exact recording-ID backing, fuzzy-only
+evidence, missing provenance, or any ISRC conflict), doctor fails closed
+for that derived ISRC and uses provider ISRC only; if no usable provider
+ISRC exists, the track is skipped with a reason. A derived ISRC alone
+never authorizes a replacement. Subshim provider precedence is
+unchanged: when both a provider value and a derived value exist, the
+provider value is the emitted identifier, and conflicts remain recorded
+as provenance for the veto.
+
+### 3. MBID is the MusicBrainz recording ID
+
+For doctor matching, MBID means the **MusicBrainz recording ID** (the
+track), exposed as `musicBrainzId`: normalized by trimming surrounding
+whitespace and case-folding, compared by exact normalized string
+equality only, with no synthesis, derivation, or fuzzy matching. An
+enrichment-derived recording ID is usable only when its provenance is
+present and shown in the report as in section 2.
+
+Release MBID and artist MBID are separate fields, explicitly distinct
+from the recording ID:
+
+- recording ID: `musicbrainz_trackid` / `musicBrainzId` (track match
+  key);
+- release MBID: `musicbrainz_albumid`;
+- artist MBID: `musicbrainz_artistid` / `musicbrainz_albumartistid`.
+
+They are never mixed with, substituted for, or accepted as the recording
+ID, and release/artist MBIDs are not used as a track match key in
+doctor.
+
+This resolves the v1 semantics deferral: the MBID phase is **active** in
+1.17.0 under the strict unique-match, duration, veto, and fail-closed
+rules of section 5. Matching order remains strict ISRC then MBID: an
+exact ISRC match is never replaced by an MBID match, and ambiguous or
+conflicting ISRC results skip as specified below instead of falling
+through to MBID.
+
+### 4. ISRC normalization and Navidrome array input
+
+ISRC normalization is identical on both sides (Navidrome/Subsonic
+upstream input and Subshim parsing/comparison): trim surrounding
+whitespace, remove all dashes, and uppercase. The normalized form is the
+only form used for comparisons; an empty result after normalization
+means the identifier is absent. This supersedes the v1 section 1 rule
+"Do not strip internal separators or digits": dashes are now removed.
+
+Navidrome (and any Subsonic-upstream) `isrc` may be a string or an
+array. For an array, doctor takes the **first element whose normalized
+value is non-empty** as the local ISRC; later elements do not override
+it and do not participate in matching. Multiple supplied values are not
+rejected. If no element is non-empty after normalization, the local ISRC
+is absent. This supersedes the v1 "array becomes a set of non-empty
+normalized values" wording. A string value is normalized the same way
+and becomes absent when empty. Subshim search3 `isrc` remains a single
+string field; comparisons use its normalized value.
+
+Absence rules are unchanged: `null`, missing, `""`, whitespace-only, or
+an array with no non-empty normalized element is absent, and absence is
+never a match (`empty == empty` is false).
+
+### 5. Strict matching, duration tolerance, and skip reasons
+
+Candidate matching and acceptance are strict and fail-closed:
+
+- **Unique exact match.** A replacement requires the track to match
+  exactly one candidate in the active phase: an exact normalized
+  provider ISRC, an exact normalized recording ID, or an
+  enrichment-derived ISRC satisfying section 2's high-confidence gate.
+- **Duration tolerance +/-2 s.** Local Navidrome duration and candidate
+  Subshim search3 duration must both be known and differ by no more
+  than 2 seconds
+  (`abs(local_duration_s - candidate_duration_s) <= 2`). Missing, zero,
+  or unparseable duration on either side, or a difference greater than
+  2 seconds, skips the track with a reason (`duration missing` or
+  `duration out of tolerance`). Duration alone is never a matching
+  signal; this supersedes the v1 exclusion of duration checks and the
+  out-of-scope "duration matching" bullet.
+- **Ambiguous.** If several candidates carry an exact matching ISRC or
+  recording ID in the active phase, do not choose one by search order or
+  ranking: skip the track with reason `ambiguous` and perform no
+  replacement. This supersedes the v1 deterministic ranking among
+  several exact-match candidates; the reported-hint container filtering,
+  unknown-hint handling, and actual-byte strict quality verification
+  remain in force for the single unique candidate.
+- **Conflicting ISRC veto.** If two providers or candidates supply
+  different non-empty normalized ISRC values, or a provider ISRC
+  conflicts with an enrichment-derived ISRC, or the local track's
+  non-empty normalized ISRC conflicts with a candidate's non-empty
+  normalized ISRC, doctor does not replace: skip the track with reason
+  `veto`. An MBID match never rescues a conflicting ISRC. A candidate
+  with no ISRC is not a conflict; if the local track has no ISRC, a
+  candidate ISRC cannot match and is not a conflict, so the active MBID
+  phase may still match. The v1 `conflicting ISRC` counter/report label
+  is reported with skip reason `veto` in 1.17.0.
+- **Fail closed.** No identifier, no unique match, low-confidence
+  derived-only ISRC, missing or out-of-tolerance duration, ambiguous
+  match, ISRC veto, or any unmet rule skips the track with a recorded
+  reason. There is no fuzzy, text, remix, title/artist, ranking-by-name,
+  or best-effort fallback.
+
+Subshim search3 text query remains candidate discovery only, never an
+acceptance rule. Report counters and reasons add `ambiguous`, `veto`,
+`duration missing`, `duration out of tolerance`, and derived-ISRC
+confidence/provenance failures alongside the existing counters.
+
+### 6. `--apply` per-track behavior, coverage gate, and 0.2.0 publication
+
+`--apply` remains explicit opt-in; dry run remains the default. Once
+the coverage gate below is lifted, apply is **per-track fail-closed**: a
+track with a unique exact match (and passing duration, veto, provenance,
+and actual-byte quality rules) is replaced per the existing in-place,
+verification, trash, and recovery rules; a track that is not matched or
+is rejected is skipped with its recorded reason and no download or file
+operation for that track, and the run continues with other tracks.
+
+**Coverage gate to lift the apply gate.** `subshim-doctor --apply` stays
+gated until live identifier coverage on the release build is greater
+than zero: `N/700 > 0` on the same 700-item live search3 sample, where N
+counts sample entries with at least one non-empty normalized identifier
+(ISRC or MusicBrainz recording ID). No percentage threshold is required
+or implied (a 20%/30% threshold was explicitly not chosen). The measured
+N/700 and method are recorded in the milestone coverage report. Doctor
+0.1.0 stays dry-run only; doctor 0.2.0 enables `--apply` after this gate
+is lifted, and apply remains per-track fail-closed once open.
+
+Doctor 0.2.0 publication uses a git tag plus a GitHub Release. PyPI
+publication is deferred until a trusted publisher is configured (owner
+action) and does not block the release.
+
+### 7. Reporting provenance and coverage
+
+In addition to the v1 report rules, reports show the matched signal
+(provider ISRC, recording ID, or enrichment-derived identifier with its
+high-confidence backing), enrichment provenance (source/provider,
+`fetched_at`, and derived status) for enrichment-derived identifiers
+considered or used, per-track skip reasons (`ambiguous`, `veto`,
+duration reasons, derived-confidence/provenance failures), and
+per-provider identifier coverage using normalized identifier values
+with provenance shown for enrichment-derived values. Reports remain
+secret-free; dry run still never writes state, lock, temp, trash, or
+library files.
+
+### Superseded v1 wording in this ADR
+
+- Section 1 ISRC rule "Do not strip internal separators or digits" and
+  "Navidrome's array becomes a set of non-empty normalized values":
+  superseded by section 4 above (strip dashes, uppercase, first non-empty
+  normalized array value).
+- Section 2 and Context/Alternatives: "MBID phase (inert/deferred in
+  v1)", `mbid deferred` reporting, and "MBID is not a v1 acceptance
+  requirement": superseded by section 3 (recording-ID MBID phase active
+  in 1.17.0; release/artist MBIDs stay separate).
+- Section 2 and Out of scope (v1): duration exclusion and "duration
+  matching": superseded by section 5 (+/-2 s mandatory duration
+  precondition; never a standalone match signal).
+- Section 3 deterministic ranking/selection among several exact-match
+  candidates: superseded by section 5 (`ambiguous` skip).
+- Section 6 `conflicting ISRC` report term: reported as skip reason
+  `veto` in 1.17.0.
+- Context "exact identifiers only" and Out of scope (v1) "enrichment"
+  to the extent they would forbid doctor from consuming persisted
+  enrichment-derived identifiers: superseded by sections 1 and 2;
+  doctor may consume them under the high-confidence gate but still never
+  runs, enables, or requires enrichment.
 
 ## Consequences
 
