@@ -3,7 +3,8 @@
 Status: Accepted
 Date: 2027-01-01
 Deciders: owner (items 366, 372)
-Related: README.md; docs/adr/0002-matching-and-replacement-safety.md;
+Related: README.md; docs/adr/0002-matching-and-replacement-safety.md
+(including the accepted 2027-01-02 amendment);
 docs/adr/0003-architecture-and-contract.md; subshim
 docs/configuration.md; subshim
 docs/adr/0038-library-quality-upgrade.md.
@@ -14,8 +15,9 @@ docs/adr/0038-library-quality-upgrade.md.
 library, looks for better copies through Subshim, and replaces files in
 place only when explicitly asked. Owner decisions for v1 fix the safe
 defaults: dry-run by default, a persistent state file with TTL, a 30-day
-`.trash` retention, exact identifier matching only, and no credentials in
-logs or state.
+`.trash` retention, exact identifier matching only (v1; for 1.17.0
+matching signals and the enrichment-derived ISRC high-confidence gate see
+the 2027-01-02 ADR-0002 amendment), and no credentials in logs or state.
 
 The configuration surface must follow the existing Subshim conventions so
 operators do not need a second mental model, while staying strictly inside
@@ -177,12 +179,17 @@ Rules for the schema:
   derive paths from it or expect a particular suffix/structure. A
   same-path replacement keeps the same song `Id`.
 - Per-track identity stores the normalized identifiers from Navidrome
-  (ISRC set as a sorted array of non-empty uppercase strings; MBID as a
-  lowercase string or null), current path, suffix, size, mtime, optional
-  content hash, actual local quality facts (`quality`: container, codec,
-  `bitrate_kbps`, `sample_rate_hz`, `bit_depth`) used for comparison, and
-  the check timestamps. Empty/absent identifiers are stored as
-  `[]`/`null` and never participate in matching (ADR-0002).
+  (ISRC in the existing one-element array shape as the first non-empty
+  normalized value selected per the 2027-01-02 ADR-0002 amendment:
+  surrounding whitespace trimmed, dashes removed, uppercase; later
+  Navidrome array elements do not participate in matching. MBID as the
+  lowercase MusicBrainz recording-ID string or null; release and artist
+  MBIDs are separate and not used as a match key), current path, suffix,
+  size, mtime, optional content hash, actual local quality facts
+  (`quality`: container, codec, `bitrate_kbps`, `sample_rate_hz`,
+  `bit_depth`) used for comparison, and the check timestamps.
+  Empty/absent identifiers are stored as `[]`/`null` and never participate
+  in matching (ADR-0002).
 - **Snapshot rule.** Before an apply publish, the top-level file snapshot
   (`path`, `suffix`, `size`, `mtime_ns`, `sha256`, `quality`) records the
   pre-replacement local file facts. After a successful publish, the state
