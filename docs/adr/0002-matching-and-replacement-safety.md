@@ -2,10 +2,10 @@
 
 Status: Accepted
 Date: 2027-01-01
-Amended: 2027-01-02 (proposed 1.17.0 amendment: enrichment-derived
+Amended: 2027-01-02 (owner-approved 1.17.0 amendment: enrichment-derived
 identifiers, recording-MBID matching, ISRC normalization, strict
-unique/+-2 s matching, and --apply gate; owner acceptance pending; see
-"Amendment 2027-01-02" below)
+unique/+-2 s matching, and --apply gate; see "Amendment 2027-01-02"
+below)
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
 docs/adr/0003-architecture-and-contract.md; subshim
@@ -418,8 +418,8 @@ files.
 
 ## Amendment 2027-01-02: Enrichment-derived identifiers and apply policy (1.17.0)
 
-Status: Proposed (owner acceptance pending; owner decisions items 423,
-424; docs PR item 433)
+Status: Accepted (owner-approved 2027-01-02; item 432; merged via PR #5
+as b9c88528acbc3bfc1dd5adcfa849aad40ee0b4b2)
 
 This amendment updates matching signals, identifier normalization,
 candidate selection, reporting, and the `--apply` gate for 1.17.0
