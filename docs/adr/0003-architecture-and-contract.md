@@ -4,8 +4,9 @@ Status: Accepted
 Date: 2027-01-01
 Deciders: owner (items 366, 372)
 Related: README.md; docs/adr/0001-config-and-state.md;
-docs/adr/0002-matching-and-replacement-safety.md; subshim
-docs/subsonic-api.md; subshim docs/configuration.md; subshim
+docs/adr/0002-matching-and-replacement-safety.md (including the accepted
+2027-01-02 amendment); subshim docs/subsonic-api.md; subshim
+docs/configuration.md; subshim
 docs/adr/0007-provider-selection.md; subshim
 docs/adr/0020-lossless-quality-request.md; subshim
 docs/adr/0033-unified-id-scheme.md; subshim
@@ -58,8 +59,11 @@ A single-process CLI with clear boundaries:
 Flow per track: read Navidrome song -> validate real path inside
 `library.root` -> probe local file -> check state TTL (fresh skips) ->
 if the local track has at least one non-empty identifier, query Subshim
-`search3` (otherwise skip without a provider query) -> exact ISRC
-selection (MBID deferred in v1; if none, stop with report reason) ->
+`search3` (otherwise skip without a provider query) -> exact identifier
+matching in strict ISRC then MBID order per the 2027-01-02 ADR-0002
+amendment (v1 0.1.0 deferred the MBID phase; 1.17.0 activates the
+recording-MBID phase and the enrichment-derived ISRC high-confidence gate;
+if none, stop with report reason) ->
 dry-run report, or apply: claim state, fetch candidate
 to temp, verify bytes/container/quality, persist `publishing` intent,
 move old to `.trash`, publish atomically, update state, verify Navidrome
@@ -139,11 +143,16 @@ absent fields are absent, never synthesized.
   candidate retains its exact prefix.
 - Song fields: canonical client-facing ID
   `<provider>:<kind>:<external>` (for example `yandex:track:789`), optional
-  string `isrc`, optional string `musicBrainzId`, plus quality hints
+  string `isrc`, optional string `musicBrainzId` (MusicBrainz recording
+  ID; release and artist MBIDs are separate fields and not a track match
+  key, per the 2027-01-02 ADR-0002 amendment), plus quality hints
   (`suffix`, `contentType`, `bitRate`, `samplingRate`, `bitDepth`).
   Provider identifiers are emitted only per ADR-0036/its configuration;
-  with enrichment off or providers lacking mappings they are absent. A
-  zero-identifier result is reported as such, never treated as a match.
+  with enrichment off or providers lacking mappings they are absent.
+  Persisted enrichment-derived identifiers may be consumed only under the
+  high-confidence gate of the 2027-01-02 ADR-0002 amendment; doctor still
+  never performs, enables, or requires enrichment. A zero-identifier
+  result is reported as such, never treated as a match.
 - **Quality hint semantics.** Subshim sets both `suffix` and
   `contentType` from `Track.codec` (not MIME/container), and `bitRate`
   from `Track.bitrate` in bps while Navidrome `getSong` `bitRate` is
@@ -161,9 +170,11 @@ absent fields are absent, never synthesized.
   fail-closed zero-match behavior and per-provider
   coverage reporting (item 379 measured 0 non-empty ISRC and 0 MBID
   across 700 unique tracks). Provider ISRC mapping and enrichment are
-  separate owner scope, not a doctor v1 requirement or dependency. With
-  no exact match doctor makes no download/stream request and changes
-  nothing.
+  separate owner scope, not a doctor v1 requirement or dependency. For
+  1.17.0 matching signals, the recording-MBID phase, the
+  enrichment-derived ISRC gate, and the N/700 > 0 `--apply` coverage gate,
+  see the 2027-01-02 ADR-0002 amendment sections 1-3 and 6. With no exact
+  match doctor makes no download/stream request and changes nothing.
 - Subshim negative cache applies only to allowlisted misses (300 s
   default, hits not cached); circuit breaker defaults to 5 failures /
   30 s cooldown; Subshim itself has no `/rest/*` rate limiting. Doctor
@@ -316,7 +327,9 @@ The item 364 findings that must not be forgotten by implementers:
    not guarantee live coverage, and no current provider maps MBIDs. Zero
    matches must be reported clearly (`no identifier (isrc)`/`(mbid)`);
    provider ISRC mapping and enrichment are separate owner scope, not a
-   doctor v1 requirement or dependency.
+   doctor v1 requirement or dependency (for 1.17.0 matching signals and
+   the enrichment-derived ISRC high-confidence gate, see the 2027-01-02
+   ADR-0002 amendment).
 2. Navidrome returns `fakePath` unless the stored per-player
    `ReportRealPath` setting is enabled (defaulted from
    `Subsonic.DefaultReportRealPath` at player registration) and
@@ -345,12 +358,14 @@ The item 364 findings that must not be forgotten by implementers:
    `.mp4`/`.m4a` actual container and does not match a `.flac` destination
    extension; skip `.flac` rather than rename, and confirm the actual
    container by probing.
-10. Navidrome `musicBrainzId` (recording MBID) and Subshim
+10. Navidrome `musicBrainzId` (MusicBrainz recording ID) and Subshim
     `Track.musicbrainz_trackid` naming/tag mapping may not have identical
-    semantics; the MBID leg is deferred/inert in v1 until owner and
-    Subshim reconcile them. If activated, it uses exact normalized string
-    equality only (no synthesis/fuzzy); MBID is not a v1 acceptance
-    requirement.
+    semantics. The MBID leg was deferred/inert in v1 (0.1.0) and is
+    active in 1.17.0 per the 2027-01-02 ADR-0002 amendment section 3,
+    using exact normalized string equality only (no synthesis/fuzzy).
+    Release MBID and artist MBID are separate fields, never mixed with or
+    substituted for the recording ID and not used as a track match key.
+    MBID was not a v1 acceptance requirement.
 11. `search3` songCount hard cap is 50 and default 20; doctor's fixed
     10-result single page stays within contract and avoids runaway calls.
 
@@ -391,9 +406,13 @@ The item 364 findings that must not be forgotten by implementers:
   v1 fetch uses `/rest/stream?...&bitRate=1411`, understands that it is a
   stream quality hint (not a lossless guarantee), and verifies actual
   bytes before replacement.
-- **MBID-only matching in v1**: rejected/deferred until owner and Subshim
-  reconcile Navidrome `MbzRecordingID` vs Subshim release-track
-  `musicbrainz_trackid`; MBID is not a v1 acceptance requirement.
+- **MBID-only matching in v1**: rejected/deferred for v1 (0.1.0) until
+  owner and Subshim reconcile Navidrome `MbzRecordingID` vs Subshim
+  release-track `musicbrainz_trackid`; MBID was not a v1 acceptance
+  requirement. For 1.17.0 the semantics deferral is resolved by the
+  2027-01-02 ADR-0002 amendment section 3: the recording-MBID phase is
+  active as the strict second phase after ISRC, while release and artist
+  MBIDs stay separate and are not used as a track match key.
 - **Unbounded parallel track processing or search pagination**: rejected;
   risks provider throttling/circuit opening and multiplies unbounded
   traffic.
@@ -403,7 +422,11 @@ The item 364 findings that must not be forgotten by implementers:
 ## Out of scope (v1)
 
 - Server-side Navidrome/Subshim changes, new provider functionality,
-  provider ISRC mapping, or enrichment orchestration.
+  provider ISRC mapping, or enrichment orchestration (for 1.17.0, doctor
+  may consume persisted enrichment-derived identifiers under the
+  high-confidence gate of the 2027-01-02 ADR-0002 amendment while still
+  never performing, enabling, or requiring enrichment; see amendment
+  sections 1 and 2).
 - Fuzzy matching, transcoding/remuxing/renaming, cover work, and scan
   triggering.
 - Automatic retry/recovery of a double fault, manual-recovery state, or
