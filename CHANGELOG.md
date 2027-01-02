@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2027-01-02
+
 ### Added
 - Repository skeleton: README with v1 scope and non-goals, package stub,
   CI workflow for Linux and Windows, MIT license, and placeholder
